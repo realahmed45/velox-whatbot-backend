@@ -39,6 +39,12 @@ router.get("/stats", platformStats); // platform-wide hotel/booking/commission n
 router.get("/hotels", listHotels);
 router.get("/hotels/:workspaceId", getHotel);
 
+// "Get listed" — new hotels we're onboarding onto Booking.com / Airbnb
+const listingCtl = require("../controllers/listingController");
+router.get("/listings", listingCtl.adminListListings);
+router.get("/listings/:id/pack", listingCtl.adminListingPack);
+router.patch("/listings/:id", listingCtl.adminUpdateListing);
+
 // Consultant program + commission ledger (hotel product)
 router.get("/consultants", listConsultants);
 router.get("/consultants/:id", getConsultant);

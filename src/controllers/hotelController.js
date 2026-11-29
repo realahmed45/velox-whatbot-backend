@@ -91,6 +91,8 @@ const updateProperty = asyncHandler(async (req, res) => {
     "state",
     "country",
     "zipCode",
+    "latitude",
+    "longitude",
     "timezone",
     "currency",
     "checkInTime",
