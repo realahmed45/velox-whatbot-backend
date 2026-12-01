@@ -182,7 +182,7 @@ const buildHotelBlock = async (workspace) => {
   // still mentioned as plain information (no booking through the AI).
   const transfersOn = require("../../config/features").transfers();
   const transfers = property.transfers || {};
-  if (transfers.hasOwnService) {
+  if (transfersOn && transfers.hasOwnService) {
     out.push(
       "",
       "TRANSFERS:",

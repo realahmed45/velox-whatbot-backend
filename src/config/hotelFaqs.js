@@ -131,14 +131,9 @@ function defaultHotelFaqs(property = {}) {
     ["tech", "What type of power plugs do you have?", "", false],
     ["tech", "Can I borrow a phone charger or adapter?", "We may have one available — ask us and we'll check."],
 
-    // ── Transport & directions ───────────────────────────────────────────
-    ["transport", "Do you offer airport pickup?", "Yes, we can arrange an airport pickup. Send us your flight number, arrival time and how many people are travelling and we'll set it up."],
-    ["transport", "How much is the airport pickup?", "", true],
+    // ── Directions (no transfer/taxi service: hidden Dec 2026) ───────────────────────────────────────────
     ["transport", "How far is the airport?", "", false],
-    ["transport", "Can you book me a taxi?", "Of course — tell us where you're going and when, and we'll arrange it for you."],
-    ["transport", "Can you arrange a driver for a day trip?", "Yes, we can arrange a driver for the day. Tell us where you'd like to go and we'll give you a price."],
-    ["transport", "Is it easy to get around from here?", "Yes — we can arrange taxis and drivers, and we'll happily recommend the best way to get to the places you want to see."],
-    ["transport", "Can you arrange a drop-off to the airport?", "Yes, we can. Tell us your flight time and we'll suggest when to leave and book your driver."],
+    ["transport", "Is it easy to get around from here?", "Yes — we'll happily recommend the best way to get to the places you want to see."],
 
     // ── Local area & activities ──────────────────────────────────────────
     ["local", "What is there to do nearby?", "Lots! Tell us what you enjoy — beaches, food, culture, nightlife — and we'll suggest our favourite spots."],
@@ -184,7 +179,6 @@ function defaultHotelFaqs(property = {}) {
     ["departure", "Can I check out late?", "Often, yes — it depends on the next booking. Tell us what time you'd like and we'll confirm."],
     ["departure", "Can I leave my luggage after check-out?", "Yes, you're welcome to leave your bags with us after check-out."],
     ["departure", "How do I check out?", "Just come to reception before check-out time, or message us here if you're leaving early."],
-    ["departure", "Can I get a ride to the airport when I leave?", "Yes — send us your flight time and we'll arrange your drop-off."],
 
     // ── Special occasions ────────────────────────────────────────────────
     ["occasions", "It's our honeymoon, can you do something special?", "Congratulations! Let us know your dates and we'll see what we can prepare to make your stay special."],
@@ -214,7 +208,6 @@ const CONTACT_ROLES = [
   { key: "maintenance_emergency", label: "Emergency maintenance (night & urgent)", required: true, share: false },
   { key: "maintenance", label: "Maintenance (regular, during the week)", required: false, share: false },
   { key: "cleaning", label: "Cleaning / housekeeping", required: false, share: false },
-  { key: "taxi", label: "Taxi / driver", required: false, share: true },
   { key: "restaurant", label: "Restaurant / kitchen", required: false, share: true },
 ];
 
