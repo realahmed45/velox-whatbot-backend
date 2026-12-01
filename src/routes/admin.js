@@ -39,9 +39,6 @@ router.get("/stats", platformStats); // platform-wide hotel/booking/commission n
 router.get("/hotels", listHotels);
 router.get("/hotels/:workspaceId", getHotel);
 
-// "Get listed" — new hotels we're onboarding onto Booking.com / Airbnb
-const listingCtl = require("../controllers/listingController");
-router.get("/listings", listingCtl.adminListListings);
 // Design: the theme every visitor sees (see GET /api/public/theme).
 router.put("/theme", async (req, res) => {
   const ids = ["ember", "inferno", "saffron", "coral", "copper"];
@@ -52,8 +49,6 @@ router.put("/theme", async (req, res) => {
 });
 // Creem setup check: which keys / product ids are still missing, test vs live.
 router.get("/billing-status", (req, res) => res.json({ success: true, creem: require("../config/creem").setupStatus() }));
-router.get("/listings/:id/pack", listingCtl.adminListingPack);
-router.patch("/listings/:id", listingCtl.adminUpdateListing);
 
 // Consultant program + commission ledger (hotel product)
 router.get("/consultants", listConsultants);

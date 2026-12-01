@@ -16,7 +16,6 @@ const notificationSchema = new mongoose.Schema(
         "booking.new",
         "booking.cancelled",
         "channel.live",
-        "listing.update",
         "channel.error",
         "whatsapp.connected",
         "whatsapp.disconnected",

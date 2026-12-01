@@ -1,5 +1,5 @@
 /**
- * payoutService — drivers and consultants get paid without anyone touching it.
+ * payoutService — drivers and agents get paid without anyone touching it.
  *
  *  1. autoVerify(): a ledger entry becomes payable ("verified") once
  *       - consultant_share: Botlify actually received the revenue it derives
@@ -9,16 +9,16 @@
  *         (24) have passed.
  *  2. runPayouts(type): bundles each person's verified entries into ONE Xendit
  *     payout to their bank / e-wallet (minimum PAYOUT_MIN_IDR, default 50,000).
- *     USD consultant shares are converted at FX_USD_IDR.
+ *     USD agent shares are converted at FX_USD_IDR.
  *  3. handlePayoutEvent(): Xendit confirms → entries "paid", totals updated,
  *     the person gets a WhatsApp receipt. A failure releases the entries to
  *     the next run and alerts the Botlify team.
  *
- * Schedule (server.js): drivers daily, consultants monthly. Set
+ * Schedule (server.js): drivers daily, agents monthly. Set
  * PAYOUTS_AUTO=false to pause everything (entries keep accruing).
  *
  * Funding: payouts come from Botlify's Xendit master balance, which is filled
- * by the split fees and Botlify-driver fares. Consultant shares on SaaS revenue
+ * by the split fees and Botlify-driver fares. Agent shares on SaaS revenue
  * (collected by Creem, not Xendit) need that balance topped up — the admin
  * payouts screen shows the balance needed before each run.
  */
@@ -48,7 +48,7 @@ async function autoVerify(now = new Date()) {
   let consultants = 0;
   let drivers = 0;
 
-  // Consultant shares whose parent revenue was collected long enough ago.
+  // Agent shares whose parent revenue was collected long enough ago.
   const collectedBefore = new Date(now.getTime() - holdDays * 86400000);
   const shares = await CommissionEntry.find({ kind: "consultant_share", status: "accrued" })
     .populate("parentEntryId", "collectedAt status")
@@ -104,7 +104,7 @@ async function recipientFor(type, id) {
 
 /**
  * Pay everyone of one type their verified balance.
- * @param {"driver"|"consultant"} type
+ * @param {"driver"|"agent"} type
  */
 async function runPayouts(type, { dryRun = false } = {}) {
   const summary = { type, paid: 0, skipped: [], failed: 0, total: {} };
@@ -207,7 +207,7 @@ async function runPayouts(type, { dryRun = false } = {}) {
         accountHolderName: r.accountHolderName,
         amount,
         currency: r.currency,
-        description: type === "driver" ? "Botlify driver earnings" : "Botlify consultant commission",
+        description: type === "driver" ? "Botlify driver earnings" : "Botlify agent commission",
       });
       payout.providerPayoutId = res.payoutId;
       await payout.save();
@@ -240,7 +240,7 @@ async function settle(payout, status) {
     const Driver = require("../../models/Driver");
     await Driver.updateOne({ _id: claimed.recipientId }, { $inc: { "earnings.paid": claimed.amount } });
   } else {
-    // Consultant totals are kept in USD.
+    // Agent totals are kept in USD.
     const usd = claimed.sourceCurrency === "USD" ? claimed.sourceAmount : claimed.currency === "USD" ? claimed.amount : 0;
     if (usd) {
       const Consultant = require("../../models/Consultant");

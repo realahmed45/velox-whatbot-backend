@@ -281,17 +281,17 @@ const listSubscriptions = asyncHandler(async (req, res) => {
   res.json({ subscriptions: rows, total: rows.length });
 });
 
-// ── Consultants & commissions (hotel product) ───────────────────────────────
+// ── Agents & commissions (hotel product) ───────────────────────────────
 const Consultant = require("../models/Consultant");
 const CommissionEntry = require("../models/CommissionEntry");
 const Property = require("../models/Property");
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
-// @GET /api/admin/consultants -> all consultants + per-currency earning sums,
+// @GET /api/admin/consultants -> all agents + per-currency earning sums,
 // the hotels they signed (count + names), and their last payout date.
 //
-// Three queries total regardless of how many consultants exist: the consultant
+// Three queries total regardless of how many agents exist: the agent
 // list, one ledger aggregate, and one attributed-workspace lookup (+ one
 // property lookup for the hotel names). Never a query per consultant.
 const listConsultants = asyncHandler(async (req, res) => {
@@ -302,7 +302,7 @@ const listConsultants = asyncHandler(async (req, res) => {
 
   const consultantIds = consultants.map((c) => c._id);
 
-  // One aggregate for every consultant's share ledger, folded per currency.
+  // One aggregate for every agent's share ledger, folded per currency.
   // $max paidAt in the same pass gives us the last payout date for free.
   const [sums, workspaces] = await Promise.all([
     CommissionEntry.aggregate([
@@ -400,7 +400,7 @@ const approveConsultant = asyncHandler(async (req, res) => {
   const consultant = await Consultant.findById(req.params.id);
   if (!consultant) {
     res.status(404);
-    throw new Error("Consultant not found");
+    throw new Error("Agent not found");
   }
   consultant.status = "approved";
   consultant.approvedAt = new Date();
@@ -415,7 +415,7 @@ const suspendConsultant = asyncHandler(async (req, res) => {
   const consultant = await Consultant.findById(req.params.id);
   if (!consultant) {
     res.status(404);
-    throw new Error("Consultant not found");
+    throw new Error("Agent not found");
   }
   consultant.status = "suspended";
   consultant.suspendedReason = String(req.body?.reason || "").slice(0, 1000);
@@ -460,14 +460,14 @@ const verifyCommission = asyncHandler(async (req, res) => {
   res.json({ success: true, entry });
 });
 
-/** Shared: flip one entry to paid + sync the consultant's USD paid total. */
+/** Shared: flip one entry to paid + sync the agent's USD paid total. */
 async function markEntryPaid(entry, adminEmail, payoutReference) {
   entry.status = "paid";
   entry.paidAt = new Date();
   entry.paidBy = adminEmail || "";
   entry.payoutReference = String(payoutReference || "").slice(0, 200);
   // A hotel settling its commission invoice = Botlify received the money,
-  // which is what makes the consultant's share on it payable.
+  // which is what makes the agent's share on it payable.
   if (entry.kind === "platform_revenue" && !entry.collectedAt) entry.collectedAt = new Date();
   await entry.save();
   if (
@@ -500,7 +500,7 @@ const markCommissionPaid = asyncHandler(async (req, res) => {
 });
 
 // @POST /api/admin/commissions/mark-paid-bulk
-//   { consultantId, period, payoutReference } -> pay out a consultant's month
+//   { consultantId, period, payoutReference } -> pay out an agent's month
 const markCommissionsPaidBulk = asyncHandler(async (req, res) => {
   const { consultantId, period, payoutReference } = req.body || {};
   if (!consultantId || !period) {

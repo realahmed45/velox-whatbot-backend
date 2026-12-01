@@ -1,5 +1,5 @@
 /**
- * Admin — hotels, platform stats, and consultant detail.
+ * Admin — hotels, platform stats, and agent detail.
  *
  * These endpoints back the founder's "everything about every hotel" view. All
  * of them sit behind requireAdmin (mounted in routes/admin.js).
@@ -574,7 +574,7 @@ const getHotel = asyncHandler(async (req, res) => {
     }))
     .sort((a, b) => b.bookings - a.bookings);
 
-  // Commission totals: platform revenue vs consultant share, by status.
+  // Commission totals: platform revenue vs agent share, by status.
   const commissionTotals = { platform: {}, consultant: {} };
   for (const r of commissionAgg) {
     const bucket =
@@ -1078,13 +1078,13 @@ const platformStats = asyncHandler(async (req, res) => {
 });
 
 /* ────────────────────────────────────────────────────────────────────────
- * GET /api/admin/consultants/:id — full consultant detail.
+ * GET /api/admin/consultants/:id — full agent detail.
  * ──────────────────────────────────────────────────────────────────────── */
 const getConsultant = asyncHandler(async (req, res) => {
   const { id } = req.params;
   if (!mongoose.Types.ObjectId.isValid(id)) {
     res.status(400);
-    throw new Error("Invalid consultant id");
+    throw new Error("Invalid agent id");
   }
   const consultantId = oid(id);
 
@@ -1093,7 +1093,7 @@ const getConsultant = asyncHandler(async (req, res) => {
     .lean();
   if (!consultant) {
     res.status(404);
-    throw new Error("Consultant not found");
+    throw new Error("Agent not found");
   }
 
   const workspaces = await Workspace.find({
@@ -1135,7 +1135,7 @@ const getConsultant = asyncHandler(async (req, res) => {
           },
         ])
       : [],
-    // This consultant's share per workspace + status — one aggregate.
+    // This agent's share per workspace + status — one aggregate.
     CommissionEntry.aggregate([
       { $match: { consultantId, kind: "consultant_share" } },
       {

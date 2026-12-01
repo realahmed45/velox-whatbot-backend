@@ -18,7 +18,7 @@ const RESERVED_SLUGS = new Set([
   "dashboard", "onboarding", "pricing", "help", "docs", "guide", "contact",
   "privacy", "terms", "www", "mail", "static", "assets", "botlify", "support",
   "invite", "accounts", "verify-email", "reset-password", "forgot-password",
-  "features", "consultants", "favicon.ico", "robots.txt", "sitemap.xml",
+  "features", "consultants", "agents", "favicon.ico", "robots.txt", "sitemap.xml",
 ]);
 
 const photoSchema = new mongoose.Schema(

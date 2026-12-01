@@ -2,11 +2,11 @@
  * consultantController — the door-to-door marketer program.
  *
  *   GET  /api/consultants/validate/:code → PUBLIC referral-code check
- *   POST /api/consultants/apply          → apply to become a consultant
+ *   POST /api/consultants/apply          → apply to become an agent
  *   GET  /api/consultants/me             → profile + earnings stats + ledger
  *   PUT  /api/consultants/me             → update profile / payout details
- *   GET  /api/consultants/me/hotels      → hotels this consultant signed
- *   POST /api/consultants/attribute      → hotel owner enters a consultant code
+ *   GET  /api/consultants/me/hotels      → hotels this agent signed
+ *   POST /api/consultants/attribute      → hotel owner enters an agent code
  *
  * Money math lives in commissionService; this file only reads the ledger.
  */
@@ -18,7 +18,7 @@ const logger = require("../utils/logger");
 
 const normalizeCode = (code) => String(code || "").trim().toUpperCase();
 
-// @GET /validate/:code — PUBLIC. Only approved consultants validate.
+// @GET /validate/:code — PUBLIC. Only approved agents validate.
 const validateCode = asyncHandler(async (req, res) => {
   const code = normalizeCode(req.params.code);
   const consultant = code
@@ -32,7 +32,7 @@ const validateCode = asyncHandler(async (req, res) => {
   });
 });
 
-// @POST /apply — create a pending consultant profile for the logged-in user.
+// @POST /apply — create a pending agent profile for the logged-in user.
 const apply = asyncHandler(async (req, res) => {
   const existing = await Consultant.findOne({ userId: req.user._id });
   if (existing) {
@@ -60,7 +60,7 @@ const apply = asyncHandler(async (req, res) => {
     },
   });
 
-  // Flag the account as a consultant — but never demote a user who actually
+  // Flag the account as an agent — but never demote a user who actually
   // owns a workspace ("owner" is also the signup default, so only flip it for
   // users with no owned workspace).
   try {
@@ -72,16 +72,16 @@ const apply = asyncHandler(async (req, res) => {
       }
     }
   } catch (e) {
-    logger.warn("[consultant] role update failed", { err: e.message });
+    logger.warn("[agent] role update failed", { err: e.message });
   }
 
   logger.info(
-    `[consultant] application user=${req.user._id} code=${consultant.code}`,
+    `[agent] application user=${req.user._id} code=${consultant.code}`,
   );
   res.status(201).json({ success: true, consultant });
 });
 
-/** Aggregate a consultant's share ledger into per-currency status sums. */
+/** Aggregate an agent's share ledger into per-currency status sums. */
 async function earningsByCurrency(consultantId) {
   const sums = await CommissionEntry.aggregate([
     { $match: { kind: "consultant_share", consultantId } },
@@ -117,12 +117,12 @@ async function earningsByCurrency(consultantId) {
   }));
 }
 
-// @GET /me — consultant profile + stats + latest ledger entries.
+// @GET /me — agent profile + stats + latest ledger entries.
 const getMe = asyncHandler(async (req, res) => {
   const consultant = await Consultant.findOne({ userId: req.user._id });
   if (!consultant) {
     res.status(404);
-    throw new Error("You are not registered as a consultant");
+    throw new Error("You are not registered as an agent");
   }
 
   const [byCurrency, entries] = await Promise.all([
@@ -153,7 +153,7 @@ const updateMe = asyncHandler(async (req, res) => {
   const consultant = await Consultant.findOne({ userId: req.user._id });
   if (!consultant) {
     res.status(404);
-    throw new Error("You are not registered as a consultant");
+    throw new Error("You are not registered as an agent");
   }
 
   const b = req.body || {};
@@ -187,7 +187,7 @@ const myHotels = asyncHandler(async (req, res) => {
   const consultant = await Consultant.findOne({ userId: req.user._id });
   if (!consultant) {
     res.status(404);
-    throw new Error("You are not registered as a consultant");
+    throw new Error("You are not registered as an agent");
   }
 
   const workspaces = await Workspace.find({
@@ -208,24 +208,24 @@ const myHotels = asyncHandler(async (req, res) => {
   res.json({ success: true, hotels, total: hotels.length });
 });
 
-// @POST /attribute — hotel owner enters a consultant's referral code.
+// @POST /attribute — hotel owner enters an agent's referral code.
 const attribute = asyncHandler(async (req, res) => {
   const code = normalizeCode(req.body?.code);
   if (!code) {
     res.status(400);
-    throw new Error("Consultant code is required");
+    throw new Error("Agent code is required");
   }
 
   const consultant = await Consultant.findOne({ code, status: "approved" });
   if (!consultant) {
     res.status(404);
-    throw new Error("Invalid consultant code");
+    throw new Error("Invalid agent code");
   }
 
   const workspace = req.workspace;
   if (workspace.acquisition?.consultantId) {
     res.status(400);
-    throw new Error("This workspace is already attributed to a consultant");
+    throw new Error("This workspace is already attributed to an agent");
   }
 
   workspace.acquisition = {
@@ -241,7 +241,7 @@ const attribute = asyncHandler(async (req, res) => {
   );
 
   logger.info(
-    `[consultant] attributed ws=${workspace._id} code=${consultant.code}`,
+    `[agent] attributed ws=${workspace._id} code=${consultant.code}`,
   );
   res.json({ success: true, acquisition: workspace.acquisition });
 });

@@ -3,14 +3,14 @@
  *
  * recordRevenue() writes one `platform_revenue` CommissionEntry per revenue
  * event (SaaS payment, 10% booking commission, transfer margin) and — when the
- * workspace was signed by an approved consultant within their revenue-share
+ * workspace was signed by an approved agent within their revenue-share
  * window — a linked `consultant_share` entry at 20%.
  *
- * Nothing here moves money. payoutService turns eligible consultant shares and
+ * Nothing here moves money. payoutService turns eligible agent shares and
  * driver earnings into automatic Xendit payouts.
  *
  * Currency note (v1): entries keep the source currency (IDR bookings stay
- * IDR). Consultant denormalized totals only accumulate USD entries; the admin
+ * IDR). Agent denormalized totals only accumulate USD entries; the admin
  * payout screen groups the real amounts per currency.
  */
 const CommissionEntry = require("../models/CommissionEntry");
@@ -25,7 +25,7 @@ const {
 const periodOf = (d = new Date()) =>
   `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 
-/** Is this workspace inside an approved consultant's revenue-share window? */
+/** Is this workspace inside an approved agent's revenue-share window? */
 async function activeConsultantFor(workspaceId) {
   const ws = await Workspace.findById(workspaceId).select("acquisition").lean();
   const acq = ws?.acquisition;
@@ -39,7 +39,7 @@ async function activeConsultantFor(workspaceId) {
 }
 
 /**
- * Record a platform revenue event (+ consultant share when applicable).
+ * Record a platform revenue event (+ agent share when applicable).
  *
  * @param {object} p
  * @param {string} p.workspaceId
@@ -88,7 +88,7 @@ async function recordRevenue({
     status: collected && type !== "saas" ? "paid" : "accrued",
   });
 
-  // Consultant share (best-effort — a failure here must never block revenue).
+  // Agent share (best-effort — a failure here must never block revenue).
   try {
     const consultant = await activeConsultantFor(workspaceId);
     if (consultant) {
@@ -119,7 +119,7 @@ async function recordRevenue({
       }
     }
   } catch (err) {
-    logger.warn("[commission] consultant share failed", { err: err.message });
+    logger.warn("[commission] agent share failed", { err: err.message });
   }
 
   return revenue;
@@ -127,7 +127,7 @@ async function recordRevenue({
 
 /**
  * Void a revenue entry (e.g. the booking got cancelled) together with any
- * un-paid consultant share derived from it. Paid shares are left untouched —
+ * un-paid agent share derived from it. Paid shares are left untouched —
  * clawbacks are a manual admin decision.
  */
 async function voidRevenueEntry(entryId, reason = "") {

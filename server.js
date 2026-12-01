@@ -182,7 +182,6 @@ app.use("/api/drip-campaigns", dripRoutes);
 app.use("/api/integrations", integrationRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/hotel", hotelRoutes);
-app.use("/api/listing", require("./src/routes/listing"));
 app.use("/api/channels", channelRoutes);
 app.use("/api/notifications", require("./src/routes/notifications"));
 app.use("/api/consultants", consultantRoutes);
