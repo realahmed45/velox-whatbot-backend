@@ -42,6 +42,14 @@ router.get("/hotels/:workspaceId", getHotel);
 // "Get listed" — new hotels we're onboarding onto Booking.com / Airbnb
 const listingCtl = require("../controllers/listingController");
 router.get("/listings", listingCtl.adminListListings);
+// Design: the theme every visitor sees (see GET /api/public/theme).
+router.put("/theme", async (req, res) => {
+  const ids = ["ember", "inferno", "saffron", "coral", "copper"];
+  const theme = String(req.body?.theme || "");
+  if (!ids.includes(theme)) return res.status(400).json({ success: false, message: "Unknown design" });
+  await require("../models/PlatformConfig").set("theme", theme);
+  res.json({ success: true, theme });
+});
 // Creem setup check: which keys / product ids are still missing, test vs live.
 router.get("/billing-status", (req, res) => res.json({ success: true, creem: require("../config/creem").setupStatus() }));
 router.get("/listings/:id/pack", listingCtl.adminListingPack);
