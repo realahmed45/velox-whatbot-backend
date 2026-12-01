@@ -181,7 +181,7 @@ const ok = (cond, label) => {
     });
     ok(otaCommission === 0, "no commission on the Airbnb booking");
     const botBooking = await HotelBooking.findById(botOk.booking._id);
-    ok(botBooking.commission.amount === 10, "10% on the WhatsApp booking (got " + botBooking.commission.amount + ")");
+    ok(botBooking.commission.amount === 0, "no commission on the WhatsApp booking (got " + botBooking.commission.amount + ")");
   } catch (e) {
     fail++;
     console.log("  ERROR:", e.message, "\n", e.stack);

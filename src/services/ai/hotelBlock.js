@@ -177,16 +177,21 @@ const buildHotelBlock = async (workspace) => {
     );
   }
 
-  // Airport transfers — own service beats partner service.
+  // Airport transfers — own service beats partner service. The Botlify taxi
+  // service is hidden unless FEATURE_TRANSFERS=true; the hotel's OWN pickup is
+  // still mentioned as plain information (no booking through the AI).
+  const transfersOn = require("../../config/features").transfers();
   const transfers = property.transfers || {};
   if (transfers.hasOwnService) {
     out.push(
       "",
       "TRANSFERS:",
       `  • We run our own airport pickup${transfers.ownServicePrice ? ` — ${property.currency || "USD"} ${transfers.ownServicePrice}` : ""}.${transfers.ownServiceNotes ? ` ${transfers.ownServiceNotes.trim()}` : ""}`,
-      "  • If the guest wants pickup, collect their flight number and arrival time.",
+      transfersOn
+        ? "  • If the guest wants pickup, collect their flight number and arrival time."
+        : "  • If the guest wants pickup, ask for their flight number and arrival time and tell them the team will confirm.",
     );
-  } else if (transfers.offerPartnerService) {
+  } else if (transfersOn && transfers.offerPartnerService) {
     const { platformQuote } = require("../transfers/pricing");
     const q = platformQuote(transfers.airportCode);
     const fare = `${q.currency} ${Number(q.price).toLocaleString("en-US", { maximumFractionDigits: q.currency === "IDR" ? 0 : 2 })}`;
@@ -203,8 +208,12 @@ const buildHotelBlock = async (workspace) => {
     "TO BOOK A STAY: collect the room choice, exact check-in and check-out dates, guest name, phone, and number of adults/children. Ask 1–2 things at a time, conversationally — never a form. Only offer dates inside the listed availability.",
     "When EVERYTHING is collected, emit ONCE on its own line (never shown to the guest):",
     '<<BOOK_STAY_JSON>>{"roomTypeId":"<id from the room\'s [rt:...] bracket>","checkIn":"YYYY-MM-DD","checkOut":"YYYY-MM-DD","guestName":"<full name>","guestPhone":"<phone>","adults":2,"children":0,"specialRequests":""}<<END_STAY>>',
-    "For a transfer request, emit ONCE on its own line:",
-    '<<BOOK_TRANSFER_JSON>>{"direction":"pickup","pickupAt":"<ISO datetime of arrival>","flightNumber":"<flight no>","guestName":"<full name>","guestPhone":"<phone>","passengers":2}<<END_TRANSFER>>',
+    ...(transfersOn
+      ? [
+          "For a transfer request, emit ONCE on its own line:",
+          '<<BOOK_TRANSFER_JSON>>{"direction":"pickup","pickupAt":"<ISO datetime of arrival>","flightNumber":"<flight no>","guestName":"<full name>","guestPhone":"<phone>","passengers":2}<<END_TRANSFER>>',
+        ]
+      : []),
     "Write a warm confirmation ABOVE the block: the room, the dates, and the total price (nightly rate × number of nights).",
     "─── END HOTEL BOOKING ───",
   );

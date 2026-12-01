@@ -97,7 +97,7 @@ const ok = (cond, label) => {
     ok(r.ok, "booking created");
     booking = r.booking;
     ok(booking.totalAmount === 360, "total 3 nights x120 = 360 (got " + booking.totalAmount + ")");
-    ok(booking.commission.amount === 36, "commission 36 (got " + booking.commission.amount + ")");
+    ok(booking.commission.amount === 0, "no booking commission (got " + booking.commission.amount + ")");
 
     console.log("\n3. Guest profile is created and unified");
     await guestService.upsertGuestFromBooking(booking);
@@ -160,8 +160,8 @@ const ok = (cond, label) => {
       reference: /upsell/,
     });
     ok(
-      !!upsellLedger && upsellLedger.amount === 4,
-      "upsell commission 10% of 40 = 4 (got " + (upsellLedger && upsellLedger.amount) + ")",
+      !upsellLedger,
+      "no commission on upsells (got " + (upsellLedger && upsellLedger.amount) + ")",
     );
 
     console.log("\n7. Front desk: check in, then check out");

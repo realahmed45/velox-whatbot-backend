@@ -1,16 +1,17 @@
 /**
  * Botlify — Plan catalog (source of truth)
  *
- * HOTEL pivot: Botlify is an AI booking system for hotels.
- * Two plans:
- *   - hotel_free : $0 — full product, used during the launch/testing phase.
- *                  Will be removed once the paid flow is fully validated.
- *   - hotel_pro  : $49/mo — the real service fee. 3-day trial, card upfront
- *                  (trial configured on the Creem product).
+ * Botlify is the AI channel manager for hotels: OTA sync (Booking.com, Airbnb,
+ * Trip.com, Expedia) + AI guest messaging. Three plans, billed through Creem,
+ * NO per-booking charges (Dec 2026):
  *
- * For now BOTH plans grant identical features/limits by design — the only
- * difference is billing. Booking commissions (10% on bot-closed bookings) are
- * tracked in the commission ledger, not gated here.
+ *   hotel_starter   $49/mo  · $490/yr   up to 10 rooms, 2 OTA channels, 1 login
+ *   hotel_pro       $89/mo  · $890/yr   11–30 rooms,  all 4 channels,  3 logins
+ *   hotel_business  $139/mo · $1,390/yr 31–60 rooms,  all 4 channels,  unlimited
+ *
+ * 60+ rooms / multiple properties → "Contact us" (no fourth plan).
+ * Add-on: +1 OTA channel on Starter for $10/mo (max 2 → all 4 channels).
+ * Yearly = 2 months free. 3-day trial, card upfront (configured on Creem).
  */
 
 const FEATURES = {
@@ -52,12 +53,11 @@ const FEATURES = {
 // Every feature the hotel product ships. Both plans get all of it for now —
 // once the free plan is retired, this list simply lives on hotel_pro.
 const hotelFeatures = [
-  FEATURES.CHANNEL_INSTAGRAM,
+  // WhatsApp, TikTok and transfers are hidden for now (see config/features.js).
+  // WhatsApp stays granted so an existing connection keeps working.
   FEATURES.CHANNEL_WHATSAPP,
-  FEATURES.CHANNEL_TIKTOK,
   FEATURES.HOTEL_BOOKINGS,
   FEATURES.OTA_SYNC,
-  FEATURES.TRANSFERS,
   FEATURES.AI_BOT,
   FEATURES.AI_PREMIUM,
   FEATURES.TEAM_INBOX,
@@ -77,14 +77,28 @@ const hotelFeatures = [
   FEATURES.ANALYTICS_ADVANCED,
 ];
 
-const hotelLimits = {
+const hotelLimits = (rooms, otaChannels, teamSeats) => ({
   messages: -1,
   contacts: -1,
   flows: -1,
-  teamSeats: 5,
   aiRepliesPerDay: -1,
-  properties: 3,
+  properties: 1,
   smartOrdersPerMonth: 0,
+  rooms, // physical rooms / units across all room types
+  otaChannels, // booking sites connected through the channel manager
+  teamSeats, // staff logins INCLUDING the owner (-1 = unlimited)
+});
+
+// The only add-on: one more OTA channel on Starter.
+const ADDONS = {
+  extra_channel: {
+    id: "extra_channel",
+    name: "Extra booking channel",
+    priceMonthly: 10,
+    currency: "USD",
+    plans: ["hotel_starter"],
+    max: 2, // Starter 2 + 2 = all 4 channels
+  },
 };
 
 const PLANS = {
@@ -115,57 +129,105 @@ const PLANS = {
   },
 
   // ─── Hotel plans ────────────────────────────────────────
+  hotel_starter: {
+    id: "hotel_starter",
+    name: "Starter",
+    tagline: "Small guesthouses and boutique hotels",
+    channel: "all",
+    priceMonthly: 49,
+    priceAnnual: 490, // 2 months free
+    currency: "USD",
+    usd: 49,
+    trialDays: 3,
+    roomsLabel: "Up to 10 rooms",
+    limits: hotelLimits(10, 2, 1),
+    features: [...hotelFeatures],
+    onboarding: "Self-serve",
+    support: "Email",
+    highlights: [
+      "Up to 10 rooms",
+      "2 booking channels (e.g. Booking.com + Airbnb)",
+      "AI guest messaging: drafts + auto-reply",
+      "Replies in every language",
+      "1 staff login",
+      "Self-serve onboarding · email support",
+    ],
+  },
+  hotel_pro: {
+    id: "hotel_pro",
+    name: "Pro",
+    tagline: "Typical small hotels",
+    channel: "all",
+    priceMonthly: 89,
+    priceAnnual: 890,
+    currency: "USD",
+    usd: 89,
+    trialDays: 3,
+    recommended: true,
+    roomsLabel: "11–30 rooms",
+    limits: hotelLimits(30, 4, 3),
+    features: [...hotelFeatures],
+    onboarding: "Self-serve + setup call",
+    support: "Priority email",
+    highlights: [
+      "Up to 30 rooms",
+      "All 4 channels: Booking.com, Airbnb, Trip.com, Expedia",
+      "AI guest messaging: drafts + auto-reply",
+      "Replies in every language",
+      "3 staff logins",
+      "Setup call · priority email support",
+    ],
+  },
+  hotel_business: {
+    id: "hotel_business",
+    name: "Business",
+    tagline: "Larger independent hotels",
+    channel: "all",
+    priceMonthly: 139,
+    priceAnnual: 1390,
+    currency: "USD",
+    usd: 139,
+    trialDays: 3,
+    roomsLabel: "31–60 rooms",
+    limits: hotelLimits(60, 4, -1),
+    features: [...hotelFeatures],
+    onboarding: "Done-for-you setup",
+    support: "Priority + WhatsApp/phone",
+    highlights: [
+      "Up to 60 rooms",
+      "All 4 channels: Booking.com, Airbnb, Trip.com, Expedia",
+      "AI guest messaging: drafts + auto-reply",
+      "Replies in every language",
+      "Unlimited staff logins",
+      "Done-for-you setup · priority + WhatsApp/phone support",
+    ],
+  },
+
+  // Legacy launch plan — no longer sold. Kept so test workspaces created
+  // during the free launch still resolve (same allowance as Pro).
   hotel_free: {
     id: "hotel_free",
-    name: "Launch (Free)",
-    tagline: "Full access while we launch — no card needed",
+    name: "Launch (legacy)",
+    tagline: "Free launch access",
     channel: "all",
     priceMonthly: 0,
     priceAnnual: 0,
     currency: "USD",
     usd: 0,
     trialDays: 0,
-    limits: { ...hotelLimits },
+    limits: hotelLimits(30, 4, 3),
     features: [...hotelFeatures],
-    highlights: [
-      "Booking.com + Airbnb sync (free)",
-      "AI replies on WhatsApp & in Airbnb, Booking.com and Expedia inboxes",
-      "Bot books rooms & reservations 24/7",
-      "Airport pickup & drop-off for guests",
-      "Unified inbox with human takeover",
-    ],
-  },
-  hotel_pro: {
-    id: "hotel_pro",
-    name: "Botlify for Hotels",
-    tagline: "Everything your hotel needs to take bookings on autopilot",
-    channel: "all",
-    priceMonthly: 49,
-    priceAnnual: 49 * 10, // 2 months free
-    currency: "USD",
-    usd: 49,
-    trialDays: 3,
-    recommended: true,
-    limits: { ...hotelLimits },
-    features: [...hotelFeatures],
-    highlights: [
-      "Booking.com + Airbnb sync (free, 0% commission)",
-      "AI replies on WhatsApp & in Airbnb, Booking.com and Expedia inboxes",
-      "Bot books rooms & reservations 24/7",
-      "Airport pickup & drop-off for guests",
-      "Unified inbox with human takeover",
-      "Only 10% on bookings the bot closes for you",
-    ],
+    highlights: [],
   },
 };
 
 // ─── Legacy plan key aliases (back-compat for older subscriptions) ──
 // Old Instagram-era customers keep full access on the hotel product.
 const LEGACY_ALIASES = {
-  starter: "free",
+  starter: "hotel_starter",
   growth: "hotel_pro",
   scale: "hotel_pro",
-  business: "hotel_pro",
+  business: "hotel_business",
   agency: "hotel_pro",
   ig_starter: "hotel_pro",
   ig_pro: "hotel_pro",
@@ -191,10 +253,15 @@ const planSupportsChannel = (planId, channel) => {
   return planHasFeature(planId, `channel_${channel}`);
 };
 
+// Plans on sale, in display order.
+const PUBLIC_PLAN_IDS = ["hotel_starter", "hotel_pro", "hotel_business"];
+
 const PLAN_KEYS_FOR_ENUM = [
   "free",
-  "hotel_free",
+  "hotel_starter",
   "hotel_pro",
+  "hotel_business",
+  "hotel_free",
   // legacy
   "ig_starter",
   "ig_pro",
@@ -215,7 +282,10 @@ const PLAN_PRICES = Object.fromEntries(
 const PLAN_USD_PRICES = {
   free: { monthly: 0, annual: 0 },
   hotel_free: { monthly: 0, annual: 0 },
-  hotel_pro: { monthly: 49, annual: 490 },
+  hotel_starter: { monthly: 49, annual: 490 },
+  hotel_pro: { monthly: 89, annual: 890 },
+  hotel_business: { monthly: 139, annual: 1390 },
+  extra_channel: { monthly: 10, annual: 100 },
   // legacy — kept so old webhook events still resolve an amount
   ig_starter: { monthly: 9, annual: 90 },
   ig_pro: { monthly: 19, annual: 190 },
@@ -223,14 +293,41 @@ const PLAN_USD_PRICES = {
 
 // Commission the platform takes on bookings the BOT closes (social/direct).
 // OTA-originated bookings (Booking.com/Airbnb) are always 0% — that's the deal.
-const SOCIAL_BOOKING_COMMISSION_RATE = 0.10;
+// No per-booking charges (Dec 2026): Botlify earns only the plan fee. Kept as
+// a constant (0) so the booking ledger code needs no changes.
+const SOCIAL_BOOKING_COMMISSION_RATE = 0;
 // Consultants earn this share of Botlify's revenue from hotels they signed,
 // for CONSULTANT_SHARE_MONTHS after attribution.
 const CONSULTANT_REVENUE_SHARE_RATE = 0.20;
 const CONSULTANT_SHARE_MONTHS = 12;
 
+/**
+ * Effective room / OTA-channel / staff-login allowance for a workspace,
+ * including Starter's extra-channel add-ons. Infinity = unlimited.
+ */
+function workspaceAllowance(workspace) {
+  const plan = getPlan(workspace?.subscription?.plan);
+  const l = plan.limits || {};
+  const inf = (n) => (n === -1 || n === undefined || n === null ? Infinity : n);
+  const extra = ADDONS.extra_channel.plans.includes(plan.id)
+    ? Math.min(ADDONS.extra_channel.max, Number(workspace?.subscription?.addons?.extraChannels) || 0)
+    : 0;
+  const lifetime = !!workspace?.subscription?.lifetime;
+  return {
+    planId: plan.id,
+    planName: plan.name,
+    rooms: lifetime ? Infinity : inf(l.rooms),
+    otaChannels: lifetime ? Infinity : Math.min(4, inf(l.otaChannels) + extra),
+    teamSeats: lifetime ? Infinity : inf(l.teamSeats),
+    extraChannels: extra,
+  };
+}
+
 module.exports = {
   PLANS,
+  ADDONS,
+  PUBLIC_PLAN_IDS,
+  workspaceAllowance,
   FEATURES,
   LEGACY_ALIASES,
   PLAN_KEYS_FOR_ENUM,

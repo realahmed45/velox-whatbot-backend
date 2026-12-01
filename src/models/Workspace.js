@@ -340,8 +340,10 @@ const workspaceSchema = new mongoose.Schema(
         type: String,
         enum: [
           "free",
-          "hotel_free",
+          "hotel_starter",
           "hotel_pro",
+          "hotel_business",
+          "hotel_free",
           // legacy
           "ig_starter",
           "ig_pro",
@@ -371,6 +373,12 @@ const workspaceSchema = new mongoose.Schema(
       // never auto-disconnected. Set manually for comped users; no webhook
       // touches this flag, so it sticks across all provider events.
       lifetime: { type: Boolean, default: false },
+      // Paid add-ons. Starter can buy up to 2 extra OTA channels ($10/mo each);
+      // each is its own Creem subscription so it can be cancelled on its own.
+      addons: {
+        extraChannels: { type: Number, default: 0 },
+        extraChannelSubs: [{ type: String }],
+      },
       // Provider subscription/customer ids (for portal / cancel) + last provider.
       lemonSqueezySubscriptionId: String,
       paddleSubscriptionId: String,
@@ -880,6 +888,8 @@ workspaceSchema.methods.getPlanLimits = function () {
     flows: norm(l.flows),
     numbers: norm(l.numbers ?? 0),
     teamSeats: norm(l.teamSeats ?? 1),
+    rooms: norm(l.rooms),
+    otaChannels: norm(l.otaChannels),
     aiRepliesPerDay: norm(l.aiRepliesPerDay ?? 0),
     planId: plan.id,
     channel: plan.channel,

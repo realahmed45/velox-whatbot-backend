@@ -170,8 +170,8 @@ const say = (s) => console.log("\n" + s);
     });
     ok(nowOk.ok, "AI booked the room the OTA gave back");
     ok(
-      nowOk.booking.commission.amount === 20,
-      "10% commission — we earned this one (" + nowOk.booking.commission.amount + ")",
+      nowOk.booking.commission.amount === 0,
+      "no per-booking commission (" + nowOk.booking.commission.amount + ")",
     );
     a = await getAvailableUnits(room, day(10), day(12));
     ok(a.available === 0, "full again — every channel sees the same truth");
@@ -192,8 +192,8 @@ const say = (s) => console.log("\n" + s);
       { $group: { _id: null, total: { $sum: "$amount" } } },
     ]);
     ok(
-      (earned[0]?.total || 0) === 20,
-      "we charge ONLY for what the AI sold: $" + (earned[0]?.total || 0),
+      (earned[0]?.total || 0) === 0,
+      "no booking fees charged: $" + (earned[0]?.total || 0),
     );
   } catch (e) {
     fail++;

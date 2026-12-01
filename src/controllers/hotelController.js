@@ -364,6 +364,12 @@ const startWubookSite = asyncHandler(async (req, res) => {
   }
   const property = await ensureWubookProperty(req);
   try {
+    require("../services/planLimits").assertChannelSlot(req.workspace, property, req.body?.ota);
+  } catch (err) {
+    res.status(err.status || 402);
+    throw err;
+  }
+  try {
     const site = await wubookService.startSiteConnection(property, req.body || {});
     res.json({ success: true, site });
   } catch (err) {
@@ -826,6 +832,16 @@ const createRoomType = asyncHandler(async (req, res) => {
     res.status(400);
     throw new Error("Room name is required");
   }
+  try {
+    await require("../services/planLimits").assertRoomCapacity(
+      req.workspace,
+      property._id,
+      Math.max(1, Number(b.unitsCount) || 1),
+    );
+  } catch (err) {
+    res.status(err.status || 402);
+    throw err;
+  }
   const roomType = await RoomType.create({
     workspaceId: req.workspace._id,
     propertyId: property._id,
@@ -884,6 +900,22 @@ const updateRoomType = asyncHandler(async (req, res) => {
   const update = {};
   for (const k of allowed) {
     if (req.body[k] !== undefined) update[k] = req.body[k];
+  }
+  // Growing a room type (or switching one back on) must fit the plan.
+  if (update.unitsCount !== undefined || update.active === true) {
+    const current = await RoomType.findOne({ _id: req.params.roomId, workspaceId: req.workspace._id }).lean();
+    if (current && update.active !== false) {
+      const nextUnits = Math.max(1, Number(update.unitsCount ?? current.unitsCount) || 1);
+      const grows = nextUnits > (Number(current.unitsCount) || 1) || (current.active === false && update.active === true);
+      if (grows) {
+        try {
+          await require("../services/planLimits").assertRoomCapacity(req.workspace, current.propertyId, nextUnits, current._id);
+        } catch (err) {
+          res.status(err.status || 402);
+          throw err;
+        }
+      }
+    }
   }
   const roomType = await RoomType.findOneAndUpdate(
     { _id: req.params.roomId, workspaceId: req.workspace._id },

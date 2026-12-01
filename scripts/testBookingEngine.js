@@ -61,9 +61,10 @@ const ok = (cond, label) => {
     });
     ok(r1.ok, "booking created");
     ok(r1.booking?.totalAmount === 300, `total 3 nights x100 = 300 (got ${r1.booking?.totalAmount})`);
-    ok(r1.booking?.commission?.amount === 30, `commission 10% = 30 (got ${r1.booking?.commission?.amount})`);
+    // No per-booking charges since Dec 2026 — the bot booking costs the hotel nothing extra.
+    ok(r1.booking?.commission?.amount === 0, `no booking commission (got ${r1.booking?.commission?.amount})`);
     const led = await CommissionEntry.findOne({ bookingId: r1.booking._id, kind: "platform_revenue" });
-    ok(!!led && led.amount === 30 && led.status === "accrued", "ledger entry written (accrued, 30)");
+    ok(!led, "no commission ledger entry");
 
     console.log("\n3. Availability decremented for those nights");
     a = await getAvailableUnits(room, day(10), day(13));
@@ -106,8 +107,8 @@ const ok = (cond, label) => {
     await cancelBooking(r1.booking._id, { reason: "test", workspaceId: wsId });
     a = await getAvailableUnits(room, day(12), day(13));
     ok(a.available === 2, `inventory returned (got ${a.available})`);
-    const voided = await CommissionEntry.findById(led._id);
-    ok(voided.status === "void", `ledger entry voided (got ${voided.status})`);
+    const after = await CommissionEntry.countDocuments({ bookingId: r1.booking._id });
+    ok(after === 0, "still nothing in the ledger after cancel");
   } catch (e) {
     fail++; console.log("  ERROR:", e.message, "\n", e.stack);
   } finally {

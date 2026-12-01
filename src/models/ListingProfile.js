@@ -2,7 +2,7 @@ const mongoose = require("mongoose");
 
 /**
  * ListingProfile — everything a brand-new hotel needs to get listed on the
- * booking sites (Booking.com, Airbnb, Expedia, Agoda) for the first time.
+ * booking sites (Booking.com, Airbnb, Trip.com, Expedia) for the first time.
  *
  * Shared content (address, photos, amenities, house rules, rooms) stays on
  * Property / RoomType — Botlify is the master copy and the same data feeds the
@@ -15,7 +15,8 @@ const mongoose = require("mongoose");
  * those straight into each OTA's own secure verification screens.
  */
 const SITE_STATES = ["not_started", "account_created", "submitted", "live", "connected"];
-const OTAS = ["booking_com", "airbnb", "expedia", "agoda"];
+// Agoda kept in the enum for old rows; the product offers the four below.
+const OTAS = ["booking_com", "airbnb", "trip_com", "expedia", "agoda"];
 
 const listingProfileSchema = new mongoose.Schema(
   {

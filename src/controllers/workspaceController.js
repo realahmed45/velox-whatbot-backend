@@ -376,6 +376,15 @@ const inviteMember = asyncHandler(async (req, res) => {
     res.status(409);
     throw new Error("User is already a member of this workspace");
   }
+  // Staff logins are limited per plan (re-inviting the same email is free).
+  if (!(workspace.pendingInvites || []).some((i) => i.email === normEmail)) {
+    try {
+      require("../services/planLimits").assertSeat(workspace);
+    } catch (err) {
+      res.status(err.status || 402);
+      throw err;
+    }
+  }
 
   // Persist a pending invite (replacing any prior one for the same email) so
   // the emailed link can actually be accepted later.

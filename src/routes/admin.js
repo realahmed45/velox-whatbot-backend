@@ -42,6 +42,8 @@ router.get("/hotels/:workspaceId", getHotel);
 // "Get listed" — new hotels we're onboarding onto Booking.com / Airbnb
 const listingCtl = require("../controllers/listingController");
 router.get("/listings", listingCtl.adminListListings);
+// Creem setup check: which keys / product ids are still missing, test vs live.
+router.get("/billing-status", (req, res) => res.json({ success: true, creem: require("../config/creem").setupStatus() }));
 router.get("/listings/:id/pack", listingCtl.adminListingPack);
 router.patch("/listings/:id", listingCtl.adminUpdateListing);
 

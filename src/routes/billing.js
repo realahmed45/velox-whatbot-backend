@@ -76,6 +76,7 @@ router.get("/paddle/portal", requireOwner, getPaddlePortal);
 
 // Creem (card subscriptions via Merchant-of-Record) — ACTIVE provider
 router.post("/creem/checkout", requireOwner, strictLimiter, createCreemCheckout);
+router.post("/creem/addon", requireOwner, strictLimiter, require("../controllers/billingController").createCreemAddonCheckout);
 router.get("/creem/portal", requireOwner, getCreemPortal);
 
 module.exports = router;

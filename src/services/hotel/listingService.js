@@ -21,13 +21,14 @@ const logger = require("../../utils/logger");
 const OTA_LABEL = {
   booking_com: "Booking.com",
   airbnb: "Airbnb",
+  trip_com: "Trip.com",
   expedia: "Expedia",
   agoda: "Agoda",
 };
 
 // Sensible photo targets: Airbnb hard-requires 5; Booking.com ranks listings
 // with 24+ photos noticeably higher; we ask for at least 10 to go live.
-const PHOTO_MIN = { booking_com: 10, airbnb: 5, expedia: 10, agoda: 10 };
+const PHOTO_MIN = { booking_com: 10, airbnb: 5, trip_com: 10, expedia: 10, agoda: 10 };
 
 const filled = (v) => (typeof v === "string" ? v.trim().length > 0 : v !== null && v !== undefined && v !== "");
 
@@ -39,8 +40,8 @@ function checks(property, rooms, profile) {
   const pol = profile?.policies || {};
   const live = (rooms || []).filter((r) => r.active !== false);
   const photos = (p.photos || []).filter((x) => x.url).length;
-  const ALL = ["booking_com", "airbnb", "expedia", "agoda"];
-  const HOTELS = ["booking_com", "expedia", "agoda"];
+  const ALL = ["booking_com", "airbnb", "trip_com", "expedia", "agoda"];
+  const HOTELS = ["booking_com", "trip_com", "expedia", "agoda"];
 
   return [
     { key: "name", label: "Property name", step: "property", sites: ALL, ok: filled(p.name) },
@@ -359,6 +360,7 @@ function buildPack(property, rooms, profile) {
     "== CHANNEL MANAGER ==",
     "Booking.com: Account → Connectivity provider → search “WuBook” → Connect.",
     "Expedia: Rooms and rates → Connectivity settings → choose “WuBook”.",
+    "Trip.com: our team switches the connection on within a working day.",
     "Airbnb: log in once from the secure link Botlify sends.",
   ];
   return lines.join("\n");

@@ -4,8 +4,8 @@ const mongoose = require("mongoose");
  * Consultant — a door-to-door marketer who signs hotels up to Botlify.
  * Earns CONSULTANT_REVENUE_SHARE_RATE (20%) of everything Botlify earns from
  * each hotel they signed, for CONSULTANT_SHARE_MONTHS (12) after attribution.
- * Payouts are AUTOMATIC (payoutService → Xendit Payouts) once a share's money
- * has been collected and the hold period has passed.
+ * Payouts are MANUAL (Dec 2026): the team pays by bank transfer and marks the
+ * shares paid in /admin → Consultants (AUTO_PAYOUTS=true re-enables Xendit).
  * Admin must approve a consultant before their code attributes new hotels.
  */
 const consultantSchema = new mongoose.Schema(

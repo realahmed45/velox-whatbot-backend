@@ -344,6 +344,8 @@ cron.schedule("35 * * * *", () => {
 
 const { sendCommissionInvoices } = require("./src/jobs/commissionInvoiceJob");
 cron.schedule("0 6 1 * *", () => {
+  // No per-booking charges any more (Dec 2026) — only run if re-enabled.
+  if (String(process.env.BOOKING_COMMISSION_INVOICES || "") !== "true") return;
   sendCommissionInvoices().catch((e) =>
     logger.warn("[Cron] sendCommissionInvoices error: " + e.message),
   );
@@ -352,6 +354,7 @@ cron.schedule("0 6 1 * *", () => {
 // Pickups run themselves: next round of WhatsApp job offers, driver
 // reminders, auto-complete of finished trips. Every minute.
 cron.schedule("* * * * *", () => {
+  if (!require("./src/config/features").transfers()) return; // taxi service hidden
   require("./src/services/transfers/autoDispatchService")
     .tick()
     .catch((e) => logger.warn("[Cron] dispatch tick error: " + e.message));
@@ -375,11 +378,15 @@ cron.schedule("20 * * * *", async () => {
 // Automatic payouts. Drivers daily 02:00 UTC (10:00 Bali); consultants on
 // the 5th at 03:00 UTC, after the month's revenue has settled.
 cron.schedule("0 2 * * *", () => {
+  if (!require("./src/config/features").autoPayouts()) return; // paid manually
   require("./src/services/payments/payoutService")
     .runPayouts("driver")
     .catch((e) => logger.warn("[Cron] driver payouts error: " + e.message));
 });
 cron.schedule("0 3 5 * *", () => {
+  // Consultants are paid MANUALLY from /admin (Consultants → ledger → Mark paid)
+  // unless AUTO_PAYOUTS=true.
+  if (!require("./src/config/features").autoPayouts()) return;
   require("./src/services/payments/payoutService")
     .runPayouts("consultant")
     .catch((e) => logger.warn("[Cron] consultant payouts error: " + e.message));

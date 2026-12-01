@@ -35,7 +35,15 @@ const MESSAGE_LIMITS = Object.fromEntries(
   ]),
 );
 
-const PUBLIC_PLAN_IDS = ["hotel_free", "hotel_pro"];
+const { PUBLIC_PLAN_IDS, ADDONS, workspaceAllowance } = require("../config/plans");
+const features = require("../config/features");
+
+/** Allowance as JSON (Infinity → -1 so it survives serialisation). */
+const allowanceJson = (ws) => {
+  const a = workspaceAllowance(ws);
+  const j = (n) => (n === Infinity ? -1 : n);
+  return { ...a, rooms: j(a.rooms), otaChannels: j(a.otaChannels), teamSeats: j(a.teamSeats) };
+};
 
 // @GET /api/billing/plans — Get available plans (channel-grouped)
 const getPlans = asyncHandler(async (req, res) => {
@@ -57,10 +65,44 @@ const getPlans = asyncHandler(async (req, res) => {
       features: p.features || [],
       recommended: !!p.recommended,
       premium: !!p.premium,
+      roomsLabel: p.roomsLabel || "",
+      onboarding: p.onboarding || "",
+      support: p.support || "",
     };
   });
-  res.json({ success: true, plans });
+  res.json({
+    success: true,
+    plans,
+    addons: Object.values(ADDONS),
+    sandbox: creemConfig.isSandbox(),
+    features: features.snapshot(),
+  });
 });
+
+/** What the plan limits are measured against: rooms, booking channels, logins. */
+async function planUsage(workspace) {
+  try {
+    const Property = require("../models/Property");
+    const RoomType = require("../models/RoomType");
+    const { channelsInUse } = require("../services/planLimits");
+    const property = await Property.findOne({ workspaceId: workspace._id }).sort({ createdAt: 1 }).lean();
+    const rooms = property
+      ? (await RoomType.find({ propertyId: property._id, active: { $ne: false } }).select("unitsCount").lean()).reduce(
+          (n, r) => n + (Number(r.unitsCount) || 1),
+          0,
+        )
+      : 0;
+    const now = Date.now();
+    const pending = (workspace.pendingInvites || []).filter((i) => !i.expiresAt || new Date(i.expiresAt).getTime() > now).length;
+    return {
+      rooms,
+      otaChannels: property ? channelsInUse(property).size : 0,
+      teamSeats: 1 + (workspace.members || []).length + pending,
+    };
+  } catch {
+    return { rooms: 0, otaChannels: 0, teamSeats: 1 };
+  }
+}
 
 // @GET /api/billing/subscription — Get current subscription
 const getSubscription = asyncHandler(async (req, res) => {
@@ -82,6 +124,10 @@ const getSubscription = asyncHandler(async (req, res) => {
       : { lifetime, plan: workspace.subscription?.plan, status: "active" },
     usage: workspace.usage,
     planLimits: workspace.getPlanLimits(),
+    allowance: allowanceJson(workspace),
+    used: await planUsage(workspace),
+    addons: workspace.subscription?.addons || { extraChannels: 0 },
+    sandbox: creemConfig.isSandbox(),
   });
 });
 
@@ -999,8 +1045,9 @@ const createCreemCheckout = asyncHandler(async (req, res) => {
     res.status(400);
     throw new Error("Invalid plan");
   }
-  // The free launch plan needs no card — activate immediately, no Creem.
-  if (planId === "hotel_free") {
+  // (Legacy) the free launch plan is no longer on sale — PUBLIC_PLAN_IDS above
+  // already rejects it; this branch is kept only for old clients.
+  if (planId === "hotel_free" && PUBLIC_PLAN_IDS.includes("hotel_free")) {
     await activatePlan({
       workspaceId: req.workspace._id,
       plan: "hotel_free",
@@ -1067,6 +1114,93 @@ const createCreemCheckout = asyncHandler(async (req, res) => {
   res.json({ success: true, url });
 });
 
+// @POST /api/billing/creem/addon — Starter buys one extra OTA channel ($10/mo).
+// Each add-on is its own Creem subscription (cancel one without touching the plan).
+const createCreemAddonCheckout = asyncHandler(async (req, res) => {
+  const addonId = req.body?.addon || "extra_channel";
+  const addon = ADDONS[addonId];
+  if (!addon) {
+    res.status(400);
+    throw new Error("Unknown add-on");
+  }
+  const ws = req.workspace;
+  const planId = resolvePlanId(ws.subscription?.plan);
+  if (!addon.plans.includes(planId)) {
+    res.status(400);
+    throw new Error("Extra channels are for the Starter plan — Pro and Business already include all 4.");
+  }
+  if (!["active", "trialing"].includes(ws.subscription?.status)) {
+    res.status(400);
+    throw new Error("Start your plan first, then add channels.");
+  }
+  const have = Number(ws.subscription?.addons?.extraChannels) || 0;
+  if (have >= addon.max) {
+    res.status(400);
+    throw new Error("You already have every channel. Upgrade to Pro for more rooms and logins.");
+  }
+  if (!creemConfig.isConfigured()) {
+    res.status(503);
+    throw new Error("Card payments are not configured yet.");
+  }
+  const productId = creemConfig.getAddonProductId(addonId);
+  if (!productId) {
+    res.status(503);
+    throw new Error("This add-on isn't available for checkout yet. Please contact support.");
+  }
+  const clientUrl = process.env.CLIENT_URL || "https://www.botlify.site";
+  const url = await creemService.createCheckout({
+    productId,
+    email: req.user.email,
+    successUrl: `${clientUrl}/dashboard/settings?tab=billing&addon=success`,
+    metadata: {
+      workspace_id: String(ws._id),
+      user_id: String(req.user._id),
+      addon: addonId,
+    },
+  });
+  res.json({ success: true, url });
+});
+
+/**
+ * Apply an add-on webhook event. Recomputes the count from the set of live
+ * add-on subscription ids, so duplicate / out-of-order events are harmless.
+ */
+async function applyAddonEvent({ workspaceId, subId, addonId, eventType }) {
+  if (addonId !== "extra_channel" || !subId) return;
+  let wsId = workspaceId;
+  if (!wsId) {
+    const w = await Workspace.findOne({ "subscription.addons.extraChannelSubs": subId }).select("_id");
+    wsId = w?._id;
+  }
+  if (!wsId) return;
+  const ending = ["subscription.canceled", "subscription.expired"].includes(eventType);
+  const starting = ["checkout.completed", "subscription.active", "subscription.paid", "subscription.trialing"].includes(eventType);
+  if (!ending && !starting) return;
+  const update = ending
+    ? { $pull: { "subscription.addons.extraChannelSubs": subId } }
+    : { $addToSet: { "subscription.addons.extraChannelSubs": subId } };
+  const w = await Workspace.findByIdAndUpdate(wsId, update, { new: true });
+  if (!w) return;
+  const count = Math.min(ADDONS.extra_channel.max, (w.subscription?.addons?.extraChannelSubs || []).length);
+  await Workspace.updateOne({ _id: wsId }, { $set: { "subscription.addons.extraChannels": count } });
+  logger.info(`[Creem webhook] add-on ${addonId} ${ending ? "removed" : "added"} ws=${wsId} → ${count} extra channel(s)`);
+  if (starting && eventType === "checkout.completed") {
+    try {
+      const { recordRevenue } = require("../services/commissionService");
+      await recordRevenue({
+        workspaceId: wsId,
+        type: "saas",
+        amount: PLAN_USD_PRICES.extra_channel.monthly,
+        currency: "USD",
+        reference: `creem-addon:${subId}`,
+        collected: true,
+      });
+    } catch (e) {
+      logger.warn("[Creem webhook] add-on ledger failed", { err: e.message });
+    }
+  }
+}
+
 // @GET /api/billing/creem/portal — owner opens the Creem customer portal.
 const getCreemPortal = asyncHandler(async (req, res) => {
   const sub = await Subscription.findOne({ workspaceId: req.workspace._id });
@@ -1122,6 +1256,23 @@ const handleCreemWebhook = asyncHandler(async (req, res) => {
   logger.info(
     `[Creem webhook] event=${eventType} ws=${workspaceId} sub=${subId} status=${status}`,
   );
+
+  // Add-on subscriptions (extra channel) never touch the main plan.
+  const addonId = meta.addon || creemConfig.addonForProduct(productId);
+  if (addonId) {
+    try {
+      await applyAddonEvent({ workspaceId, subId, addonId, eventType });
+    } catch (err) {
+      logger.error("[Creem webhook] add-on processing error", { err: err.message });
+    }
+    return;
+  }
+  // A cancel/expiry for an add-on whose metadata wasn't echoed back: if this
+  // sub id is a known add-on, handle it as one.
+  if (subId && (await Workspace.exists({ "subscription.addons.extraChannelSubs": subId }))) {
+    await applyAddonEvent({ subId, addonId: "extra_channel", eventType }).catch(() => {});
+    return;
+  }
 
   const mapped = creemConfig.planForProduct(productId) || {};
   const plan = resolvePlanId(meta.plan || mapped.plan || "");
@@ -1202,7 +1353,7 @@ const handleCreemWebhook = asyncHandler(async (req, res) => {
               sendSubscriptionConfirmedEmail({
                 to: owner.email,
                 name: owner.name,
-                planName: getPlan(plan)?.name || "Botlify for Hotels",
+                planName: `Botlify ${getPlan(plan)?.name || "Pro"}`,
                 cycle,
               }),
             );
@@ -1296,6 +1447,8 @@ module.exports = {
   getPaddlePortal,
   handlePaddleWebhook,
   createCreemCheckout,
+  createCreemAddonCheckout,
+  applyAddonEvent,
   getCreemPortal,
   handleCreemWebhook,
 };
