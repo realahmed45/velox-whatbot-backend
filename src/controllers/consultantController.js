@@ -2,7 +2,8 @@
  * consultantController — the door-to-door marketer program.
  *
  *   GET  /api/consultants/validate/:code → PUBLIC referral-code check
- *   POST /api/consultants/apply          → apply to become an agent
+ *   POST /api/consultants/signup         → PUBLIC free agent signup (user + agent, code issued)
+ *   POST /api/consultants/apply          → logged-in user becomes an agent (auto-approved)
  *   GET  /api/consultants/me             → profile + earnings stats + ledger
  *   PUT  /api/consultants/me             → update profile / payout details
  *   GET  /api/consultants/me/hotels      → hotels this agent signed
@@ -15,6 +16,39 @@ const Consultant = require("../models/Consultant");
 const CommissionEntry = require("../models/CommissionEntry");
 const Workspace = require("../models/Workspace");
 const logger = require("../utils/logger");
+const User = require("../models/User");
+const { generateAccessToken, generateRefreshToken } = require("../utils/jwt");
+const { validatePassword } = require("../utils/passwordPolicy");
+
+const str = (v, max) => String(v ?? "").trim().slice(0, max);
+
+/** Every editable agent field, sanitised. Only keys present in `b` are returned. */
+function profileFields(b = {}) {
+  const out = {};
+  if (b.fullName != null) out.fullName = str(b.fullName, 200);
+  if (b.phone != null) out.phone = str(b.phone, 50);
+  if (b.country != null) out.country = str(b.country, 60);
+  if (b.city != null) out.city = str(b.city, 100);
+  if (b.companyName != null) out.companyName = str(b.companyName, 200);
+  if (b.heardFrom != null) out.heardFrom = str(b.heardFrom, 200);
+  if (b.expectedHotels != null && Number.isFinite(Number(b.expectedHotels)))
+    out.expectedHotels = Math.max(0, Math.min(100000, Math.round(Number(b.expectedHotels))));
+  if (Array.isArray(b.languages))
+    out.languages = b.languages.map((l) => str(l, 40)).filter(Boolean).slice(0, 20);
+  return out;
+}
+
+function payoutFields(p = {}, current = {}) {
+  const out = { ...(current.toObject ? current.toObject() : current) };
+  if (p.bankName != null) out.bankName = str(p.bankName, 200);
+  if (p.accountName != null) out.accountName = str(p.accountName, 200);
+  if (p.accountNumber != null) out.accountNumber = str(p.accountNumber, 100);
+  if (p.iban != null) out.iban = str(p.iban, 60).toUpperCase();
+  if (p.notes != null) out.notes = str(p.notes, 1000);
+  if (p.channelCode != null) out.channelCode = str(p.channelCode, 40).toUpperCase();
+  if (p.currency != null && ["IDR", "USD"].includes(String(p.currency).toUpperCase())) out.currency = String(p.currency).toUpperCase();
+  return out;
+}
 
 const normalizeCode = (code) => String(code || "").trim().toUpperCase();
 
@@ -44,20 +78,15 @@ const apply = asyncHandler(async (req, res) => {
   }
 
   const b = req.body || {};
+  // Agents are approved on signup: the code works immediately (admin can suspend).
   const consultant = await Consultant.create({
     userId: req.user._id,
-    status: "pending",
-    fullName: String(b.fullName || req.user.name || "").slice(0, 200),
-    phone: String(b.phone || "").slice(0, 50),
-    country: String(b.country || "ID").slice(0, 10),
-    city: String(b.city || "").slice(0, 100),
-    payout: {
-      channelCode: String(b.payout?.channelCode || "").trim().toUpperCase().slice(0, 40),
-      bankName: String(b.payout?.bankName || "").slice(0, 200),
-      accountName: String(b.payout?.accountName || "").slice(0, 200),
-      accountNumber: String(b.payout?.accountNumber || "").slice(0, 100),
-      notes: String(b.payout?.notes || "").slice(0, 1000),
-    },
+    status: "approved",
+    approvedAt: new Date(),
+    approvedBy: "self-signup",
+    fullName: str(b.fullName || req.user.name, 200),
+    ...profileFields({ ...b, fullName: undefined }),
+    payout: payoutFields(b.payout || {}),
   });
 
   // Flag the account as an agent — but never demote a user who actually
@@ -79,6 +108,86 @@ const apply = asyncHandler(async (req, res) => {
     `[agent] application user=${req.user._id} code=${consultant.code}`,
   );
   res.status(201).json({ success: true, consultant });
+});
+
+// @POST /signup — PUBLIC. Free agent signup: creates the login AND the agent
+// profile in one go, issues the unique code, and returns a session.
+const signup = asyncHandler(async (req, res) => {
+  const b = req.body || {};
+  const name = str(b.fullName || b.name, 200);
+  const email = str(b.email, 200).toLowerCase();
+  const password = String(b.password || "");
+  const phone = str(b.phone, 50);
+  const country = str(b.country, 60);
+  const city = str(b.city, 100);
+
+  const missing = [];
+  if (!name) missing.push("full name");
+  if (!/^\S+@\S+\.\S+$/.test(email)) missing.push("a valid email");
+  if (!password) missing.push("password");
+  if (!phone) missing.push("phone");
+  if (!country) missing.push("country");
+  if (!city) missing.push("city");
+  if (missing.length) {
+    res.status(400);
+    throw new Error(`Please add your ${missing.join(", ")}.`);
+  }
+  const pw = validatePassword(password, { email, name });
+  if (!pw.ok) {
+    res.status(400);
+    throw new Error(pw.message);
+  }
+  if (await User.exists({ email })) {
+    res.status(409);
+    throw new Error("This email already has a Botlify account. Log in, then open the Agent page to join the program.");
+  }
+
+  const user = await User.create({
+    name,
+    email,
+    password,
+    phone,
+    role: "consultant",
+    // Agents use the program right away; no hotel plan, no verification wall.
+    isEmailVerified: true,
+  });
+  let consultant;
+  try {
+    consultant = await Consultant.create({
+      userId: user._id,
+      status: "approved",
+      approvedAt: new Date(),
+      approvedBy: "self-signup",
+      ...profileFields({ ...b, fullName: name, phone, country, city }),
+      payout: payoutFields(b.payout || {}),
+    });
+  } catch (err) {
+    // Never leave a half-created account behind.
+    await User.deleteOne({ _id: user._id }).catch(() => {});
+    throw err;
+  }
+
+  try {
+    const { record } = require("../services/adminEvents");
+    record("agent_signup", {
+      userId: user._id,
+      userEmail: user.email,
+      userName: user.name,
+      message: `New agent ${name} (${city}, ${country}) — code ${consultant.code}`,
+      meta: { consultantId: consultant._id, code: consultant.code },
+    });
+  } catch {
+    /* best-effort */
+  }
+  logger.info(`[agent] signup user=${user._id} code=${consultant.code}`);
+
+  res.status(201).json({
+    success: true,
+    token: generateAccessToken(user._id),
+    refreshToken: generateRefreshToken(user._id),
+    user,
+    consultant,
+  });
 });
 
 /** Aggregate an agent's share ledger into per-currency status sums. */
@@ -137,11 +246,20 @@ const getMe = asyncHandler(async (req, res) => {
       .lean(),
   ]);
 
+  const [hotelsSigned, activeHotels] = await Promise.all([
+    Workspace.countDocuments({ "acquisition.consultantId": consultant._id }),
+    Workspace.countDocuments({
+      "acquisition.consultantId": consultant._id,
+      "subscription.status": { $in: ["active", "trialing"] },
+    }),
+  ]);
+
   res.json({
     success: true,
     consultant,
     stats: {
-      hotelsSigned: consultant.totals?.hotelsSigned || 0,
+      hotelsSigned,
+      activeHotels,
       byCurrency,
     },
     entries,
@@ -157,26 +275,8 @@ const updateMe = asyncHandler(async (req, res) => {
   }
 
   const b = req.body || {};
-  if (b.fullName != null) consultant.fullName = String(b.fullName).slice(0, 200);
-  if (b.phone != null) consultant.phone = String(b.phone).slice(0, 50);
-  if (b.country != null) consultant.country = String(b.country).slice(0, 10);
-  if (b.city != null) consultant.city = String(b.city).slice(0, 100);
-  if (b.payout && typeof b.payout === "object") {
-    const p = b.payout;
-    if (p.bankName != null)
-      consultant.payout.bankName = String(p.bankName).slice(0, 200);
-    if (p.accountName != null)
-      consultant.payout.accountName = String(p.accountName).slice(0, 200);
-    if (p.accountNumber != null)
-      consultant.payout.accountNumber = String(p.accountNumber).slice(0, 100);
-    if (p.notes != null)
-      consultant.payout.notes = String(p.notes).slice(0, 1000);
-    // Automatic payouts: Xendit channel (ID_BCA, ID_MANDIRI, ID_GOPAY…).
-    if (p.channelCode != null)
-      consultant.payout.channelCode = String(p.channelCode).trim().toUpperCase().slice(0, 40);
-    if (p.currency != null && ["IDR", "USD"].includes(String(p.currency).toUpperCase()))
-      consultant.payout.currency = String(p.currency).toUpperCase();
-  }
+  Object.assign(consultant, profileFields(b));
+  if (b.payout && typeof b.payout === "object") consultant.payout = payoutFields(b.payout, consultant.payout || {});
   await consultant.save();
 
   res.json({ success: true, consultant });
@@ -197,13 +297,29 @@ const myHotels = asyncHandler(async (req, res) => {
     .sort({ "acquisition.attributedAt": -1 })
     .lean();
 
-  const hotels = workspaces.map((w) => ({
-    id: w._id,
-    name: w.name,
-    attributedAt: w.acquisition?.attributedAt || null,
-    plan: w.subscription?.plan || "free",
-    status: w.subscription?.status || null,
-  }));
+  const Property = require("../models/Property");
+  const ids = workspaces.map((w) => w._id);
+  const [props, shares] = await Promise.all([
+    Property.find({ workspaceId: { $in: ids } }).select("workspaceId name city country").lean(),
+    CommissionEntry.aggregate([
+      { $match: { kind: "consultant_share", consultantId: consultant._id, status: { $ne: "void" } } },
+      { $group: { _id: "$workspaceId", total: { $sum: "$amount" } } },
+    ]),
+  ]);
+  const propBy = new Map(props.map((p) => [String(p.workspaceId), p]));
+  const shareBy = new Map(shares.map((x) => [String(x._id), Math.round(x.total * 100) / 100]));
+  const hotels = workspaces.map((w) => {
+    const p = propBy.get(String(w._id));
+    return {
+      id: w._id,
+      name: p?.name || w.name,
+      city: [p?.city, p?.country].filter(Boolean).join(", "),
+      attributedAt: w.acquisition?.attributedAt || null,
+      plan: w.subscription?.plan || "free",
+      status: w.subscription?.status || null,
+      commission: shareBy.get(String(w._id)) || 0,
+    };
+  });
 
   res.json({ success: true, hotels, total: hotels.length });
 });
@@ -248,6 +364,7 @@ const attribute = asyncHandler(async (req, res) => {
 
 module.exports = {
   validateCode,
+  signup,
   apply,
   getMe,
   updateMe,

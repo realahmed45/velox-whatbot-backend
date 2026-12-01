@@ -38,7 +38,16 @@ async function applyPendingReferral(userId, workspace) {
   const code = u?.pendingRef;
   if (!code) return;
   try {
-    const referrer = await Workspace.findOne({ "referral.code": code });
+    // An agent's code (BOT-XXXXX / CON-XXXXXX) attributes the hotel to that agent.
+    const Consultant = require("../models/Consultant");
+    const agent = await Consultant.findOne({ code, status: "approved" });
+    if (agent && !workspace.acquisition?.consultantId) {
+      workspace.acquisition = { consultantId: agent._id, consultantCode: agent.code, attributedAt: new Date() };
+      await workspace.save();
+      await Consultant.updateOne({ _id: agent._id }, { $inc: { "totals.hotelsSigned": 1 } });
+      logger.info(`[agent] attributed ws=${workspace._id} via signup link code=${agent.code}`);
+    }
+    const referrer = agent ? null : await Workspace.findOne({ "referral.code": code });
     if (referrer && String(referrer._id) !== String(workspace._id)) {
       workspace.referral.referredBy = referrer._id;
       await workspace.save();
