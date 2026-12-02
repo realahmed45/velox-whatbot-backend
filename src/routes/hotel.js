@@ -19,6 +19,7 @@ const {
   wubookStatus,
   importWubookProperty,
   listWubookSites,
+  getChannelCatalog,
   startWubookSite,
   checkWubookSites,
   getEmailRelay,
@@ -56,6 +57,7 @@ router.get("/wubook/status", wubookStatus);
 router.post("/wubook/import", requireOwner, importWubookProperty);
 // Zero-touch site onboarding: hotel enters its site's hotel ID, we do the rest.
 router.get("/wubook/sites", listWubookSites);
+router.get("/channels/catalog", getChannelCatalog);
 router.post("/wubook/sites", requireOwner, startWubookSite);
 router.post("/wubook/sites/check", requireOwner, checkWubookSites);
 // Expedia / Trip.com guest messages via email relay: the hotel's address.

@@ -260,7 +260,7 @@ async function importProperty(workspaceId, channexPropertyId) {
         zipCode: cp.zip_code || "",
         latitude: cp.latitude ? Number(cp.latitude) : undefined,
         longitude: cp.longitude ? Number(cp.longitude) : undefined,
-        timezone: cp.timezone || "Asia/Makassar",
+        timezone: cp.timezone || "UTC",
         currency: cp.currency || "USD",
         email: cp.email || "",
         phone: cp.phone || "",

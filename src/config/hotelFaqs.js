@@ -217,7 +217,7 @@ const CONTACT_ROLES = [
  */
 function defaultPlaybook() {
   return [
-    ["An emergency (fire, medical, injury, safety)", "Stay calm and act first. Give the guest the emergency contact's number straight away and tell them to call it now. If it's life-threatening, tell them to call the local emergency number (112 in Indonesia). Keep replies short."],
+    ["An emergency (fire, medical, injury, safety)", "Stay calm and act first. Give the guest the emergency contact's number straight away and tell them to call it now. If it's life-threatening, tell them to call the local emergency number for the country the hotel is in (for example 112, 911 or 999). Keep replies short."],
     ["Something is broken at night (no water, power, AC, lock)", "Apologise, ask for the room number, and give them the emergency maintenance contact's number if we've shared it. Never promise a fix time we can't keep."],
     ["Something needs fixing but isn't urgent", "Apologise, ask for the room number and what's wrong, and tell them it will be fixed during the day. Don't give out the maintenance team's personal number."],
     ["An angry or upset guest", "Apologise sincerely, don't argue or make excuses, and let them know the manager will follow up. Keep it short and human."],

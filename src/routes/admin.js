@@ -21,6 +21,8 @@ const {
   getHotel,
   platformStats,
   getConsultant,
+  listChannelRequests,
+  updateChannelRequest,
 } = require("../controllers/adminHotelsController");
 
 // Public — admin login (email + password from env → admin JWT)
@@ -37,6 +39,8 @@ router.get("/stats", platformStats); // platform-wide hotel/booking/commission n
 
 // Hotels — the full per-workspace hotel view
 router.get("/hotels", listHotels);
+router.get("/channel-requests", listChannelRequests);
+router.post("/channel-requests", updateChannelRequest);
 router.get("/hotels/:workspaceId", getHotel);
 
 // Design: the theme every visitor sees (see GET /api/public/theme).

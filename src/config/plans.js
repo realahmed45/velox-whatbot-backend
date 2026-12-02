@@ -89,15 +89,17 @@ const hotelLimits = (rooms, otaChannels, teamSeats) => ({
   teamSeats, // staff logins INCLUDING the owner (-1 = unlimited)
 });
 
-// The only add-on: one more OTA channel on Starter.
+// The only add-on: one extra booking channel, $10/month each, on every plan.
+// It pays for (a) any booking site beyond the core four (Agoda, Vrbo, …) and
+// (b) Starter's 3rd and 4th core site. Each is its own Creem subscription.
 const ADDONS = {
   extra_channel: {
     id: "extra_channel",
     name: "Extra booking channel",
     priceMonthly: 10,
     currency: "USD",
-    plans: ["hotel_starter"],
-    max: 2, // Starter 2 + 2 = all 4 channels
+    plans: ["hotel_starter", "hotel_pro", "hotel_business"],
+    max: 10,
   },
 };
 
@@ -302,8 +304,9 @@ const CONSULTANT_REVENUE_SHARE_RATE = 0.20;
 const CONSULTANT_SHARE_MONTHS = 12;
 
 /**
- * Effective room / OTA-channel / staff-login allowance for a workspace,
- * including Starter's extra-channel add-ons. Infinity = unlimited.
+ * Effective room / OTA-channel / staff-login allowance for a workspace.
+ * otaChannels = core sites the plan includes (Starter 2, Pro/Business 4);
+ * extraChannels = paid $10/month extra channels. Infinity = unlimited.
  */
 function workspaceAllowance(workspace) {
   const plan = getPlan(workspace?.subscription?.plan);
@@ -317,7 +320,7 @@ function workspaceAllowance(workspace) {
     planId: plan.id,
     planName: plan.name,
     rooms: lifetime ? Infinity : inf(l.rooms),
-    otaChannels: lifetime ? Infinity : Math.min(4, inf(l.otaChannels) + extra),
+    otaChannels: lifetime ? Infinity : Math.min(4, inf(l.otaChannels)),
     teamSeats: lifetime ? Infinity : inf(l.teamSeats),
     extraChannels: extra,
   };

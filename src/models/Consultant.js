@@ -29,7 +29,7 @@ const consultantSchema = new mongoose.Schema(
     // Public profile
     fullName: { type: String, default: "" },
     phone: { type: String, default: "" },
-    country: { type: String, default: "ID" }, // ISO-2 (e.g. "ID") or country name
+    country: { type: String, default: "" }, // ISO-2 (e.g. "GB") or country name
     city: { type: String, default: "" },
     companyName: { type: String, default: "" }, // agency / company, optional
     languages: [{ type: String }],
@@ -39,7 +39,7 @@ const consultantSchema = new mongoose.Schema(
     // ID_MANDIRI, ID_GOPAY, ID_OVO, ID_DANA…) + accountNumber + accountName.
     payout: {
       channelCode: { type: String, default: "" },
-      currency: { type: String, default: "IDR" },
+      currency: { type: String, default: "USD" },
       bankName: { type: String, default: "" },
       accountName: { type: String, default: "" },
       accountNumber: { type: String, default: "" },

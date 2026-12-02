@@ -76,7 +76,7 @@ async function createOwnedWorkspace(user, { name, industry, logo, timezone }) {
     industry: industry || "hospitality",
     logo,
     businessHours: DEFAULT_BUSINESS_HOURS,
-    timezone: timezone || "Asia/Makassar",
+    timezone: timezone || "UTC",
     owner: user._id,
     members: [{ user: user._id, role: "owner" }],
   });

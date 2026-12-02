@@ -18,6 +18,16 @@ const {
 // current user count. Purely informational (shown in the admin panel).
 const nextSignupNumber = async () => (await User.countDocuments()) + 1;
 
+/** True when this login has an agent profile (the agent program). */
+const isAgentUser = async (userId) => {
+  try {
+    const Consultant = require("../models/Consultant");
+    return !!(await Consultant.exists({ userId }));
+  } catch {
+    return false;
+  }
+};
+
 // Fire-and-forget: email the admin that a new user just joined. Never blocks or
 // fails signup.
 const notifyAdminOfSignup = (user, method) => {
@@ -124,13 +134,23 @@ const register = asyncHandler(async (req, res) => {
 
 // @POST /api/auth/login
 const login = asyncHandler(async (req, res) => {
-  const { email, password } = req.body;
+  const { password } = req.body;
+  const email = String(req.body?.email || "").toLowerCase().trim();
   if (!email || !password) {
     res.status(400);
     throw new Error("Email and password required");
   }
 
   const user = await User.findOne({ email }).select("+password");
+  // Google-only accounts have no password yet: say so instead of "invalid".
+  if (user && !user.password) {
+    res.status(401);
+    throw new Error(
+      user.googleId
+        ? "This account signs in with Google. Use \"Continue with Google\", or choose \"Forgot password?\" to create a password."
+        : "No password is set for this account yet. Choose \"Forgot password?\" to create one.",
+    );
+  }
   if (!user || !(await user.comparePassword(password))) {
     res.status(401);
     throw new Error("Invalid email or password");
@@ -149,6 +169,7 @@ const login = asyncHandler(async (req, res) => {
     token: accessToken,
     refreshToken,
     user,
+    isAgent: await isAgentUser(user._id),
   });
 });
 
@@ -180,7 +201,7 @@ const refreshToken = asyncHandler(async (req, res) => {
 // Emails a 4-digit reset code (same UX as signup verification). We store the
 // HASH of the code in passwordResetToken so the plaintext never touches the DB.
 const forgotPassword = asyncHandler(async (req, res) => {
-  const { email } = req.body;
+  const email = String(req.body?.email || "").toLowerCase().trim();
   const user = await User.findOne({ email });
 
   // Always return success to prevent email enumeration.
@@ -450,6 +471,8 @@ const setPassword = asyncHandler(async (req, res) => {
 // email/id — that would allow trivial account takeover.
 const googleAuth = asyncHandler(async (req, res) => {
   const { credential, ref } = req.body;
+  // "agent" when signing in / up from the agent pages, otherwise a hotel.
+  const asAgent = req.body?.as === "agent";
   if (!credential) {
     res.status(400);
     throw new Error("Google credential required");
@@ -500,10 +523,11 @@ const googleAuth = asyncHandler(async (req, res) => {
       name,
       avatar,
       isEmailVerified: true, // Google-verified emails are trusted
-      pendingRef: ref ? String(ref).toUpperCase().trim() : undefined,
+      pendingRef: !asAgent && ref ? String(ref).toUpperCase().trim() : undefined,
       signupNumber,
+      ...(asAgent ? { role: "consultant" } : {}),
     });
-    notifyAdminOfSignup(user, "google");
+    if (!asAgent) notifyAdminOfSignup(user, "google");
   } else if (!user.googleId) {
     // Link Google to an existing email/password account.
     user.googleId = googleId;
@@ -520,6 +544,7 @@ const googleAuth = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     isNew,
+    isAgent: await isAgentUser(user._id),
     token: accessToken,
     refreshToken: refreshTokenValue,
     user,

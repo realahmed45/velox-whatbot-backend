@@ -24,11 +24,11 @@ const propertySchema = new mongoose.Schema(
     address: { type: String, default: "" },
     city: { type: String, default: "" },
     state: { type: String, default: "" },
-    country: { type: String, default: "" }, // ISO-2 preferred (e.g. "ID")
+    country: { type: String, default: "" }, // ISO-2 preferred (e.g. "PT")
     zipCode: { type: String, default: "" },
     latitude: Number,
     longitude: Number,
-    timezone: { type: String, default: "Asia/Makassar" }, // Bali default
+    timezone: { type: String, default: "UTC" }, // set from the hotel's own location at onboarding
     // Presentation
     photos: [
       {
@@ -111,6 +111,7 @@ const propertySchema = new mongoose.Schema(
         {
           _id: false,
           ota: { type: String, required: true },
+          name: { type: String, default: "" }, // display name (extra / custom sites)
           otaHotelId: { type: String, default: null },
           chid: { type: String, default: null },
           state: {

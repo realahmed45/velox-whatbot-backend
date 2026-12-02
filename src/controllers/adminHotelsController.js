@@ -1275,7 +1275,82 @@ const getConsultant = asyncHandler(async (req, res) => {
   });
 });
 
+// ─── Channel requests: sites the Botlify team connects by hand ────────────
+
+// @GET /api/admin/channel-requests → every site waiting on (or handled by) the team
+const listChannelRequests = asyncHandler(async (req, res) => {
+  const otaCatalog = require("../config/otaCatalog");
+  const props = await Property.find({ "channel.wubookOnboarding.state": "awaiting_team" })
+    .select("name workspaceId channel.wubookOnboarding channel.wubookLcode")
+    .populate("workspaceId", "name owner")
+    .lean();
+  const ownerIds = props.map((p) => p.workspaceId?.owner).filter(Boolean);
+  const owners = new Map(
+    (await User.find({ _id: { $in: ownerIds } }).select("email name").lean()).map((u) => [String(u._id), u]),
+  );
+  const requests = [];
+  for (const p of props) {
+    for (const o of p.channel?.wubookOnboarding || []) {
+      if (o.state !== "awaiting_team") continue;
+      const owner = owners.get(String(p.workspaceId?.owner || ""));
+      requests.push({
+        propertyId: p._id,
+        hotel: p.workspaceId?.name || p.name,
+        ownerEmail: owner?.email || "",
+        lcode: p.channel?.wubookLcode || null,
+        ota: o.ota,
+        name: o.name || otaCatalog.nameOf(o.ota),
+        otaHotelId: o.otaHotelId,
+        core: otaCatalog.isCore(o.ota),
+        since: o.updatedAt,
+      });
+    }
+  }
+  requests.sort((a, b) => new Date(a.since || 0) - new Date(b.since || 0));
+  res.json({ success: true, requests });
+});
+
+// @POST /api/admin/channel-requests  { propertyId, ota, state: "live"|"error", message? }
+const updateChannelRequest = asyncHandler(async (req, res) => {
+  const { propertyId, ota, state } = req.body || {};
+  if (!["live", "error"].includes(state)) {
+    res.status(400);
+    throw new Error("state must be live or error");
+  }
+  const property = await Property.findById(propertyId);
+  const entry = (property?.channel?.wubookOnboarding || []).find((o) => o.ota === ota);
+  if (!entry) {
+    res.status(404);
+    throw new Error("Site request not found");
+  }
+  const name = entry.name || require("../config/otaCatalog").nameOf(ota);
+  entry.state = state;
+  entry.updatedAt = new Date();
+  entry.message =
+    String(req.body?.message || "").slice(0, 500) ||
+    (state === "live"
+      ? `Live: ${name} is connected. Rooms, rates and availability stay in sync.`
+      : `We couldn't connect ${name}. Our team will contact you. The add-on for this site will be cancelled.`);
+  entry.error = state === "error" ? entry.message : null;
+  property.markModified("channel.wubookOnboarding");
+  await property.save();
+  try {
+    require("../services/notificationService").notify(property.workspaceId, {
+      type: state === "live" ? "channel.live" : "channel.error",
+      channel: ota,
+      title: state === "live" ? `${name} is live` : `${name} couldn't be connected`,
+      body: entry.message,
+      link: "/dashboard/channels",
+    });
+  } catch {
+    /* in-app notification is best-effort */
+  }
+  res.json({ success: true });
+});
+
 module.exports = {
+  listChannelRequests,
+  updateChannelRequest,
   listHotels,
   getHotel,
   platformStats,

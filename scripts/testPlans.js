@@ -52,7 +52,10 @@ const resMock = () => { const r = { code: 200 }; r.status = (c) => { r.code = c;
     await prop.save();
     let err = null;
     try { limits.assertChannelSlot(ws, prop, "expedia"); } catch (e) { err = e; }
-    ok(err && err.status === 402 && /extra channel for \$10/.test(err.message), "3rd channel blocked with add-on hint", err?.message);
+    ok(err && err.status === 402 && err.code === "extra_channel_required" && /\$10\/month/.test(err.message), "3rd channel blocked with add-on hint", err?.message);
+    err = null;
+    try { limits.assertChannelSlot(ws, prop, "agoda"); } catch (e) { err = e; }
+    ok(err && err.code === "extra_channel_required" && /Agoda/.test(err.message), "non-core site needs a $10 extra channel", err?.message);
     err = null;
     try { limits.assertChannelSlot(ws, prop, "airbnb"); } catch (e) { err = e; }
     ok(!err, "reconnecting an existing channel is allowed");
@@ -77,7 +80,14 @@ const resMock = () => { const r = { code: 200 }; r.status = (c) => { r.code = c;
     err = null;
     try { limits.assertChannelSlot(fresh, prop, "expedia"); } catch (e) { err = e; }
     ok(!err, "3rd channel allowed after add-on");
-    ok(plans.workspaceAllowance(fresh).otaChannels === 3, "allowance = 3 channels");
+    ok(plans.workspaceAllowance(fresh).otaChannels === 2 && plans.workspaceAllowance(fresh).extraChannels === 1, "allowance = 2 included + 1 extra");
+    prop.channel.wubookOnboarding.push({ ota: "expedia", state: "awaiting_approval" });
+    await prop.save();
+    err = null;
+    try { limits.assertChannelSlot(fresh, prop, "agoda"); } catch (e) { err = e; }
+    ok(err && err.code === "extra_channel_required", "extra used up → next site needs another add-on");
+    prop.channel.wubookOnboarding = prop.channel.wubookOnboarding.filter((o) => o.ota !== "expedia");
+    await prop.save();
     // Cancel arrives without metadata → found by sub id.
     await billing.applyAddonEvent({ subId: "sub_add_1", addonId: "extra_channel", eventType: "subscription.canceled" });
     fresh = await Workspace.findById(ws._id);
@@ -96,6 +106,10 @@ const resMock = () => { const r = { code: 200 }; r.status = (c) => { r.code = c;
     err = null;
     try { limits.assertChannelSlot(fresh, prop, "trip_com"); } catch (e) { err = e; }
     ok(!err, "Pro: all 4 channels");
+    err = null;
+    fresh.subscription.addons.extraChannels = 0;
+    try { limits.assertChannelSlot(fresh, prop, "vrbo"); } catch (e) { err = e; }
+    ok(err && err.code === "extra_channel_required", "Pro: a 5th site (Vrbo) is a $10 extra");
     fresh.subscription.plan = "hotel_business";
     err = null;
     try { limits.assertSeat(fresh); } catch (e) { err = e; }

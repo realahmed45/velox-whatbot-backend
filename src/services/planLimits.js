@@ -9,6 +9,10 @@
  */
 const RoomType = require("../models/RoomType");
 const { workspaceAllowance } = require("../config/plans");
+const otaCatalog = require("../config/otaCatalog");
+
+// connectedOtas (older providers) use short keys; map them onto catalog keys.
+const LEGACY_KEYS = { booking: "booking_com", trip: "trip_com", ctrip: "trip_com" };
 
 const limitError = (message, extra = {}) =>
   Object.assign(new Error(message), { status: 402, code: "plan_limit", ...extra });
@@ -18,25 +22,55 @@ function channelsInUse(property) {
   const ch = property?.channel || {};
   const set = new Set();
   for (const o of ch.wubookOnboarding || []) if (o.state !== "error") set.add(o.ota);
-  for (const o of ch.connectedOtas || []) if (o && o !== "other_ota") set.add(o);
+  for (const o of ch.connectedOtas || []) if (o && o !== "other_ota") set.add(LEGACY_KEYS[o] || o);
   return set;
 }
 
-/** Throws if connecting `ota` would go over the plan's channel allowance. */
-function assertChannelSlot(workspace, property, ota) {
+/**
+ * Channel usage against the plan. Core sites are covered by the plan's
+ * included count; every core site beyond it, and every non-core site, needs
+ * one paid extra channel. `adding` = an OTA key about to be connected.
+ */
+function channelUsage(workspace, property, adding = null) {
   const a = workspaceAllowance(workspace);
-  if (a.otaChannels === Infinity) return;
   const used = channelsInUse(property);
-  if (used.has(ota)) return; // reconnecting a site you already have is free
-  if (used.size >= a.otaChannels) {
-    const starter = a.planId === "hotel_starter";
-    throw limitError(
-      starter
-        ? `Your Starter plan includes ${a.otaChannels} booking channel${a.otaChannels === 1 ? "" : "s"}. Add an extra channel for $10/month, or upgrade to Pro for all 4.`
-        : `Your plan includes ${a.otaChannels} booking channels. Upgrade to add more.`,
-      { limit: "otaChannels", allowed: a.otaChannels, used: used.size },
-    );
-  }
+  if (adding) used.add(adding);
+  let core = 0;
+  let other = 0;
+  for (const k of used) (otaCatalog.isCore(k) ? core++ : other++);
+  const included = a.otaChannels; // Infinity for lifetime
+  const extraNeeded = included === Infinity ? 0 : Math.max(0, core - included) + other;
+  const extraPaid = a.extraChannels || 0;
+  return {
+    core,
+    other,
+    included,
+    extraNeeded,
+    extraPaid,
+    extraFree: Math.max(0, extraPaid - extraNeeded),
+    unlimited: included === Infinity,
+  };
+}
+
+/**
+ * Throws (402, code "extra_channel_required") if connecting `ota` needs one
+ * more paid extra channel than the workspace has. The UI answers that by
+ * opening the $10/month checkout for this site.
+ */
+function assertChannelSlot(workspace, property, ota) {
+  if (channelsInUse(property).has(ota)) return; // reconnecting a site you already have is free
+  const u = channelUsage(workspace, property, ota);
+  if (u.unlimited || u.extraNeeded <= u.extraPaid) return;
+  const a = workspaceAllowance(workspace);
+  const site = otaCatalog.nameOf(ota, "This booking site");
+  const message = otaCatalog.isCore(ota)
+    ? `Your ${a.planName} plan includes ${u.included} of the 4 main booking sites. Add ${site} for $10/month, or upgrade to Pro to get all 4.`
+    : `${site} is an extra booking channel: $10/month on top of your plan.`;
+  throw Object.assign(limitError(message, { limit: "otaChannels", allowed: u.included, used: u.core }), {
+    code: "extra_channel_required",
+    ota,
+    price: 10,
+  });
 }
 
 /**
@@ -78,4 +112,4 @@ function assertSeat(workspace) {
   }
 }
 
-module.exports = { assertChannelSlot, assertRoomCapacity, assertSeat, channelsInUse };
+module.exports = { assertChannelSlot, assertRoomCapacity, assertSeat, channelsInUse, channelUsage };

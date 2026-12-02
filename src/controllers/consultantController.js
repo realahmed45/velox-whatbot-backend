@@ -46,7 +46,8 @@ function payoutFields(p = {}, current = {}) {
   if (p.iban != null) out.iban = str(p.iban, 60).toUpperCase();
   if (p.notes != null) out.notes = str(p.notes, 1000);
   if (p.channelCode != null) out.channelCode = str(p.channelCode, 40).toUpperCase();
-  if (p.currency != null && ["IDR", "USD"].includes(String(p.currency).toUpperCase())) out.currency = String(p.currency).toUpperCase();
+  // Any ISO-4217 code; agents are paid in USD unless they ask otherwise.
+  if (p.currency != null && /^[A-Z]{3}$/.test(String(p.currency).toUpperCase())) out.currency = String(p.currency).toUpperCase();
   return out;
 }
 
@@ -139,7 +140,7 @@ const signup = asyncHandler(async (req, res) => {
   }
   if (await User.exists({ email })) {
     res.status(409);
-    throw new Error("This email already has a Botlify account. Log in, then open the Agent page to join the program.");
+    throw new Error("This email already has a Botlify account. Sign in on the agent sign-in page (Google or password) and we'll take you to finish your agent profile.");
   }
 
   const user = await User.create({

@@ -84,7 +84,7 @@ async function planUsage(workspace) {
   try {
     const Property = require("../models/Property");
     const RoomType = require("../models/RoomType");
-    const { channelsInUse } = require("../services/planLimits");
+    const { channelUsage } = require("../services/planLimits");
     const property = await Property.findOne({ workspaceId: workspace._id }).sort({ createdAt: 1 }).lean();
     const rooms = property
       ? (await RoomType.find({ propertyId: property._id, active: { $ne: false } }).select("unitsCount").lean()).reduce(
@@ -96,11 +96,13 @@ async function planUsage(workspace) {
     const pending = (workspace.pendingInvites || []).filter((i) => !i.expiresAt || new Date(i.expiresAt).getTime() > now).length;
     return {
       rooms,
-      otaChannels: property ? channelsInUse(property).size : 0,
+      // Core sites against the plan; extra channels (paid $10/mo) in use.
+      otaChannels: property ? channelUsage(workspace, property).core : 0,
+      extraChannels: property ? channelUsage(workspace, property).extraNeeded : 0,
       teamSeats: 1 + (workspace.members || []).length + pending,
     };
   } catch {
-    return { rooms: 0, otaChannels: 0, teamSeats: 1 };
+    return { rooms: 0, otaChannels: 0, extraChannels: 0, teamSeats: 1 };
   }
 }
 
@@ -1114,7 +1116,8 @@ const createCreemCheckout = asyncHandler(async (req, res) => {
   res.json({ success: true, url });
 });
 
-// @POST /api/billing/creem/addon — Starter buys one extra OTA channel ($10/mo).
+// @POST /api/billing/creem/addon — buy one extra booking channel ($10/mo), any
+// plan. Optional { ota, otaHotelId, otaName }: the site to connect once paid.
 // Each add-on is its own Creem subscription (cancel one without touching the plan).
 const createCreemAddonCheckout = asyncHandler(async (req, res) => {
   const addonId = req.body?.addon || "extra_channel";
@@ -1125,18 +1128,19 @@ const createCreemAddonCheckout = asyncHandler(async (req, res) => {
   }
   const ws = req.workspace;
   const planId = resolvePlanId(ws.subscription?.plan);
-  if (!addon.plans.includes(planId)) {
-    res.status(400);
-    throw new Error("Extra channels are for the Starter plan — Pro and Business already include all 4.");
-  }
-  if (!["active", "trialing"].includes(ws.subscription?.status)) {
+  if (!addon.plans.includes(planId) || !["active", "trialing"].includes(ws.subscription?.status)) {
     res.status(400);
     throw new Error("Start your plan first, then add channels.");
   }
   const have = Number(ws.subscription?.addons?.extraChannels) || 0;
   if (have >= addon.max) {
     res.status(400);
-    throw new Error("You already have every channel. Upgrade to Pro for more rooms and logins.");
+    throw new Error(`You have ${addon.max} extra channels already. Contact us and we'll set up more.`);
+  }
+  const site = req.body?.ota ? require("../config/otaCatalog").resolve(req.body.ota, req.body.otaName) : null;
+  if (req.body?.ota && !site) {
+    res.status(400);
+    throw new Error("Pick a booking site from the list.");
   }
   if (!creemConfig.isConfigured()) {
     res.status(503);
@@ -1151,11 +1155,16 @@ const createCreemAddonCheckout = asyncHandler(async (req, res) => {
   const url = await creemService.createCheckout({
     productId,
     email: req.user.email,
-    successUrl: `${clientUrl}/dashboard/settings?tab=billing&addon=success`,
+    successUrl: site
+      ? `${clientUrl}/dashboard/channels?addon=success&site=${encodeURIComponent(site.name)}`
+      : `${clientUrl}/dashboard/settings?tab=billing&addon=success`,
     metadata: {
       workspace_id: String(ws._id),
       user_id: String(req.user._id),
       addon: addonId,
+      ...(site
+        ? { ota: site.key, ota_name: site.name, ota_hotel_id: String(req.body?.otaHotelId || "").slice(0, 60) }
+        : {}),
     },
   });
   res.json({ success: true, url });
@@ -1165,7 +1174,7 @@ const createCreemAddonCheckout = asyncHandler(async (req, res) => {
  * Apply an add-on webhook event. Recomputes the count from the set of live
  * add-on subscription ids, so duplicate / out-of-order events are harmless.
  */
-async function applyAddonEvent({ workspaceId, subId, addonId, eventType }) {
+async function applyAddonEvent({ workspaceId, subId, addonId, eventType, meta = {} }) {
   if (addonId !== "extra_channel" || !subId) return;
   let wsId = workspaceId;
   if (!wsId) {
@@ -1184,6 +1193,33 @@ async function applyAddonEvent({ workspaceId, subId, addonId, eventType }) {
   const count = Math.min(ADDONS.extra_channel.max, (w.subscription?.addons?.extraChannelSubs || []).length);
   await Workspace.updateOne({ _id: wsId }, { $set: { "subscription.addons.extraChannels": count } });
   logger.info(`[Creem webhook] add-on ${addonId} ${ending ? "removed" : "added"} ws=${wsId} → ${count} extra channel(s)`);
+  // Paid for a specific site → start connecting it now.
+  if (starting && meta.ota) {
+    try {
+      const Property = require("../models/Property");
+      const property = await Property.findOne({ workspaceId: wsId }).sort({ createdAt: 1 });
+      const already = (property?.channel?.wubookOnboarding || []).some((o) => o.ota === meta.ota && o.state !== "error");
+      if (property && !already) {
+        const site = await require("../services/channels/wubookService").startSiteConnection(property, {
+          ota: meta.ota,
+          otaName: meta.ota_name,
+          otaHotelId: meta.ota_hotel_id,
+        });
+        logger.info(`[Creem webhook] add-on site ${meta.ota} → ${site?.state} ws=${wsId}`);
+        if (site?.state === "awaiting_team" && process.env.ADMIN_NOTIFY_EMAIL) {
+          await require("../services/emailService")
+            .sendEmail({
+              to: process.env.ADMIN_NOTIFY_EMAIL,
+              subject: `Connect ${site.name || meta.ota} (paid add-on)`,
+              html: `<p>Workspace ${String(wsId)} paid for <b>${String(site.name || meta.ota).replace(/[<>&]/g, "")}</b>. Their ID on that site: ${String(meta.ota_hotel_id || "not given").replace(/[<>&]/g, "")}.</p><p>Connect it in WuBook, then mark it live in Admin → Channels.</p>`,
+            })
+            .catch(() => {});
+        }
+      }
+    } catch (e) {
+      logger.warn("[Creem webhook] add-on site connect failed", { err: e.message, ota: meta.ota });
+    }
+  }
   if (starting && eventType === "checkout.completed") {
     try {
       const { recordRevenue } = require("../services/commissionService");
@@ -1261,7 +1297,7 @@ const handleCreemWebhook = asyncHandler(async (req, res) => {
   const addonId = meta.addon || creemConfig.addonForProduct(productId);
   if (addonId) {
     try {
-      await applyAddonEvent({ workspaceId, subId, addonId, eventType });
+      await applyAddonEvent({ workspaceId, subId, addonId, eventType, meta });
     } catch (err) {
       logger.error("[Creem webhook] add-on processing error", { err: err.message });
     }

@@ -596,10 +596,25 @@ const listRows = (r, ...keys) => {
  * Start connecting one booking site. Only input from the hotel: the site's
  * hotel/listing id. Returns the onboarding entry (state + what the hotel sees).
  */
-async function startSiteConnection(property, { ota, otaHotelId }) {
+async function startSiteConnection(property, { ota, otaHotelId, otaName }) {
+  const id = String(otaHotelId || "").trim();
+  const site = require("../../config/otaCatalog").resolve(ota, otaName);
+  if (!site) throw Object.assign(new Error("Pick a booking site from the list."), { status: 400 });
+
+  // Any site beyond the core four: the Botlify team connects it by hand
+  // through WuBook, then marks it live from Admin → Channels.
+  if (!site.core) {
+    return setOnboarding(property._id, site.key, {
+      name: site.name,
+      otaHotelId: id.slice(0, 60) || null,
+      state: "awaiting_team",
+      error: null,
+      message: `Our team is connecting ${site.name} for you, usually within 1–2 working days. We'll email you as soon as it's live.`,
+    });
+  }
+
   const lcode = property.channel?.wubookLcode;
   if (!lcode) throw Object.assign(new Error("Your channel account is being prepared — try again in a few minutes."), { status: 409 });
-  const id = String(otaHotelId || "").trim();
 
   if (ota === "airbnb" || ota === "trip_com") {
     return setOnboarding(property._id, ota, {

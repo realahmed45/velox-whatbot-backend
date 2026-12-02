@@ -64,7 +64,7 @@ const createProperty = asyncHandler(async (req, res) => {
     address: b.address || "",
     city: b.city || "",
     country: b.country || "",
-    timezone: b.timezone || req.workspace.timezone || "Asia/Makassar",
+    timezone: b.timezone || req.workspace.timezone || "UTC",
     currency: b.currency || "USD",
     checkInTime: b.checkInTime || "14:00",
     checkOutTime: b.checkOutTime || "11:00",
@@ -366,11 +366,18 @@ const startWubookSite = asyncHandler(async (req, res) => {
   try {
     require("../services/planLimits").assertChannelSlot(req.workspace, property, req.body?.ota);
   } catch (err) {
-    res.status(err.status || 402);
-    throw err;
+    // 402 + code "extra_channel_required" → the UI opens the $10/month checkout.
+    return res.status(err.status || 402).json({
+      success: false,
+      message: err.message,
+      code: err.code || "plan_limit",
+      ota: err.ota || req.body?.ota,
+      price: err.price,
+    });
   }
   try {
     const site = await wubookService.startSiteConnection(property, req.body || {});
+    if (site?.state === "awaiting_team") notifyTeamConnect(req, site).catch(() => {});
     res.json({ success: true, site });
   } catch (err) {
     res.status(err.status || 400);
@@ -378,6 +385,54 @@ const startWubookSite = asyncHandler(async (req, res) => {
       err.status ? err.message : "WuBook couldn't start this connection. Check the hotel ID and try again.",
     );
   }
+});
+
+/** Tell the Botlify team a hotel is waiting on a hand-connected site. */
+async function notifyTeamConnect(req, site) {
+  const ws = req.workspace;
+  try {
+    const { record } = require("../services/adminEvents");
+    await record("channel_request", {
+      message: `${ws.name} asked to connect ${site.name || site.ota}`,
+      userId: req.user?._id,
+      userEmail: req.user?.email || "",
+      userName: req.user?.name || "",
+      workspaceId: ws._id,
+      meta: { ota: site.ota, name: site.name, otaHotelId: site.otaHotelId },
+    });
+  } catch {
+    /* activity log is best-effort */
+  }
+  const to = process.env.ADMIN_NOTIFY_EMAIL;
+  if (!to) return;
+  const esc = (s) => String(s || "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[c]);
+  await require("../services/emailService").sendEmail({
+    to,
+    subject: `Connect ${site.name || site.ota} for ${ws.name}`,
+    html: `<p><b>${esc(ws.name)}</b> (${esc(req.user?.email)}) wants <b>${esc(site.name || site.ota)}</b> connected.</p>
+      <p>Their ID on that site: ${esc(site.otaHotelId) || "not given"}</p>
+      <p>Connect it in WuBook, then mark it live in Admin → Channels.</p>`,
+  });
+}
+
+// @GET /api/hotel/channels/catalog → every booking site a hotel can search,
+// plus where this hotel stands (core sites included, extra channels paid/used).
+const getChannelCatalog = asyncHandler(async (req, res) => {
+  const otaCatalog = require("../config/otaCatalog");
+  const { channelUsage } = require("../services/planLimits");
+  const { workspaceAllowance } = require("../config/plans");
+  const property = await resolveProperty(req);
+  const u = channelUsage(req.workspace, property);
+  const a = workspaceAllowance(req.workspace);
+  const inf = (n) => (n === Infinity ? -1 : n);
+  res.json({
+    success: true,
+    core: otaCatalog.CORE,
+    other: otaCatalog.OTHER,
+    extraPrice: 10,
+    plan: { id: a.planId, name: a.planName },
+    usage: { ...u, included: inf(u.included) },
+  });
 });
 
 // @POST /api/hotel/wubook/sites/check — "I've approved it": finish now instead
@@ -1140,6 +1195,7 @@ const handleBeds24Webhook = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+  getChannelCatalog,
   listProperties,
   createProperty,
   updateProperty,

@@ -280,7 +280,7 @@ async function importProperty(workspaceId, beds24PropertyId) {
         longitude: bp.longitude ? Number(bp.longitude) : undefined,
         // Beds24 stores an IANA zone on the property; keep our Bali default
         // rather than inventing one when it's absent.
-        timezone: bp.timeZone || bp.timezone || "Asia/Makassar",
+        timezone: bp.timeZone || bp.timezone || "UTC",
         currency: bp.currency || "USD",
         email: bp.email || "",
         phone: bp.phone || bp.mobile || "",
