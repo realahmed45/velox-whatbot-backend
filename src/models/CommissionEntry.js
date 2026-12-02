@@ -64,6 +64,10 @@ const commissionEntrySchema = new mongoose.Schema(
       ref: "CommissionEntry",
     },
     reference: { type: String, default: "" }, // free-form: "creem:sub_x", booking code…
+    // consultant_share only: paid months this payment covered (monthly 1,
+    // annual 12, add-on 0). Agents earn until a hotel's total reaches
+    // agentProgram.months.
+    paidMonths: { type: Number, default: 0 },
 
     // Billing period bucket "YYYY-MM" for monthly invoicing/payout runs.
     period: { type: String, index: true },

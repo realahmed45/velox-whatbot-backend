@@ -7,6 +7,7 @@
  */
 const asyncHandler = require("express-async-handler");
 const User = require("../models/User");
+const logger = require("../utils/logger");
 const Workspace = require("../models/Workspace");
 const Subscription = require("../models/Subscription");
 const AdminEvent = require("../models/AdminEvent");
@@ -402,11 +403,29 @@ const approveConsultant = asyncHandler(async (req, res) => {
     res.status(404);
     throw new Error("Agent not found");
   }
+  const wasApproved = consultant.status === "approved";
   consultant.status = "approved";
   consultant.approvedAt = new Date();
   consultant.approvedBy = req.admin?.email || "";
   consultant.suspendedReason = "";
   await consultant.save();
+  // First approval → email the agent their code (Brevo).
+  if (!wasApproved) {
+    try {
+      const user = await User.findById(consultant.userId).select("email name").lean();
+      const { agentProgram } = require("../config/agentProgram");
+      if (user?.email) {
+        await require("../services/emailService").sendAgentApprovedEmail({
+          to: user.email,
+          name: consultant.fullName || user.name,
+          code: consultant.code,
+          ...agentProgram,
+        });
+      }
+    } catch (e) {
+      logger.warn("[admin] agent approval email failed", { err: e.message });
+    }
+  }
   res.json({ success: true, consultant });
 });
 
@@ -532,7 +551,82 @@ const markCommissionsPaidBulk = asyncHandler(async (req, res) => {
   });
 });
 
+// ─── Agent payouts (manual, monthly, Wise or bank transfer) ────────────────
+
+/** Unpaid USD shares per agent (accrued + verified), split by the payout minimum. */
+async function payoutBalances() {
+  const { agentProgram } = require("../config/agentProgram");
+  const rows = await CommissionEntry.aggregate([
+    { $match: { kind: "consultant_share", currency: "USD", status: { $in: ["accrued", "verified"] } } },
+    { $group: { _id: "$consultantId", balance: { $sum: "$amount" }, entries: { $sum: 1 }, since: { $min: "$createdAt" } } },
+  ]);
+  const agents = await Consultant.find({ _id: { $in: rows.map((r) => r._id) } })
+    .populate("userId", "email")
+    .lean();
+  const byId = new Map(agents.map((a) => [String(a._id), a]));
+  const list = rows
+    .map((r) => {
+      const a = byId.get(String(r._id)) || {};
+      return {
+        consultantId: r._id,
+        fullName: a.fullName || "",
+        code: a.code || "",
+        email: a.userId?.email || "",
+        country: a.country || "",
+        status: a.status || "",
+        balance: round2(r.balance),
+        entries: r.entries,
+        since: r.since,
+        payout: {
+          method: a.payout?.method || (a.payout?.iban || a.payout?.accountNumber ? "bank" : ""),
+          wiseEmail: a.payout?.wiseEmail || "",
+          bankName: a.payout?.bankName || "",
+          accountName: a.payout?.accountName || "",
+          accountNumber: a.payout?.accountNumber || "",
+          iban: a.payout?.iban || "",
+          notes: a.payout?.notes || "",
+        },
+      };
+    })
+    .sort((x, y) => y.balance - x.balance);
+  return {
+    minimum: agentProgram.payoutMinimum,
+    payable: list.filter((x) => x.balance >= agentProgram.payoutMinimum),
+    rollingOver: list.filter((x) => x.balance < agentProgram.payoutMinimum),
+  };
+}
+
+// @GET /api/admin/agent-payouts → { minimum, payable[], rollingOver[] }
+const listAgentPayouts = asyncHandler(async (req, res) => {
+  res.json({ success: true, ...(await payoutBalances()) });
+});
+
+// @POST /api/admin/agent-payouts/:consultantId/mark-paid  { payoutReference }
+// Pays out the agent's whole unpaid USD balance (only at/above the minimum).
+const markAgentPayoutPaid = asyncHandler(async (req, res) => {
+  const { minimum, payable } = await payoutBalances();
+  const row = payable.find((p) => String(p.consultantId) === String(req.params.consultantId));
+  if (!row) {
+    res.status(400);
+    throw new Error(`This agent's balance is below the $${minimum} payout minimum, so it rolls over to next month.`);
+  }
+  const entries = await CommissionEntry.find({
+    consultantId: row.consultantId,
+    kind: "consultant_share",
+    currency: "USD",
+    status: { $in: ["accrued", "verified"] },
+  });
+  let total = 0;
+  for (const entry of entries) {
+    await markEntryPaid(entry, req.admin?.email, req.body?.payoutReference);
+    total += entry.amount;
+  }
+  res.json({ success: true, count: entries.length, amount: round2(total), currency: "USD" });
+});
+
 module.exports = {
+  listAgentPayouts,
+  markAgentPayoutPaid,
   login,
   overview,
   listUsers,

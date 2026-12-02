@@ -1,9 +1,12 @@
 /**
- * consultantController — the door-to-door marketer program.
+ * consultantController — the agent program (UI name: "agents").
  *
- *   GET  /api/consultants/validate/:code → PUBLIC referral-code check
- *   POST /api/consultants/signup         → PUBLIC free agent signup (user + agent, code issued)
- *   POST /api/consultants/apply          → logged-in user becomes an agent (auto-approved)
+ *   GET  /api/consultants/validate/:code → PUBLIC referral-code check (approved agents only)
+ *   GET  /api/consultants/program        → PUBLIC rate / months / payout minimum
+ *   POST /api/consultants/signup         → PUBLIC free agent signup → status "pending"
+ *   POST /api/consultants/apply          → logged-in user applies → status "pending"
+ * Review first: an admin approves the agent (/admin → Agents), which emails
+ * them their code. Until then the code is hidden and doesn't link hotels.
  *   GET  /api/consultants/me             → profile + earnings stats + ledger
  *   PUT  /api/consultants/me             → update profile / payout details
  *   GET  /api/consultants/me/hotels      → hotels this agent signed
@@ -20,7 +23,41 @@ const User = require("../models/User");
 const { generateAccessToken, generateRefreshToken } = require("../utils/jwt");
 const { validatePassword } = require("../utils/passwordPolicy");
 
+const { agentProgram } = require("../config/agentProgram");
+
 const str = (v, max) => String(v ?? "").trim().slice(0, max);
+
+/** What the agent sees: the code only once approved. */
+function publicConsultant(c) {
+  if (!c) return c;
+  const o = c.toObject ? c.toObject() : { ...c };
+  if (o.status !== "approved") o.code = null;
+  return o;
+}
+
+/** Signup + apply must tick "I agree to the Agent Terms". */
+function assertTerms(b, res) {
+  if (b?.acceptTerms !== true && b?.acceptTerms !== "true") {
+    res.status(400);
+    throw new Error("Please agree to the Agent Terms to join.");
+  }
+}
+
+/** Tell the team a new agent is waiting for review (best-effort). */
+function notifyAdminNewAgent(consultant, email) {
+  const to = process.env.ADMIN_NOTIFY_EMAIL;
+  if (!to) return;
+  const esc = (s) => String(s || "").replace(/[<>&"]/g, "");
+  require("../services/emailService")
+    .sendEmail({
+      to,
+      subject: `New agent to review: ${consultant.fullName || email}`,
+      html: `<p><b>${esc(consultant.fullName)}</b> (${esc(email)}) applied to be a Botlify agent.</p>
+        <p>${esc(consultant.city)}, ${esc(consultant.country)} · ${esc((consultant.languages || []).join(", "))} · reaches ~${consultant.expectedHotels || 0} hotels</p>
+        <p>Review and approve in Admin → Agents.</p>`,
+    })
+    .catch((e) => logger.warn("[agent] admin notify failed", { err: e.message }));
+}
 
 /** Every editable agent field, sanitised. Only keys present in `b` are returned. */
 function profileFields(b = {}) {
@@ -45,6 +82,8 @@ function payoutFields(p = {}, current = {}) {
   if (p.accountNumber != null) out.accountNumber = str(p.accountNumber, 100);
   if (p.iban != null) out.iban = str(p.iban, 60).toUpperCase();
   if (p.notes != null) out.notes = str(p.notes, 1000);
+  if (p.method != null && ["", "wise", "bank"].includes(String(p.method))) out.method = String(p.method);
+  if (p.wiseEmail != null) out.wiseEmail = str(p.wiseEmail, 200).toLowerCase();
   if (p.channelCode != null) out.channelCode = str(p.channelCode, 40).toUpperCase();
   // Any ISO-4217 code; agents are paid in USD unless they ask otherwise.
   if (p.currency != null && /^[A-Z]{3}$/.test(String(p.currency).toUpperCase())) out.currency = String(p.currency).toUpperCase();
@@ -73,18 +112,19 @@ const apply = asyncHandler(async (req, res) => {
   if (existing) {
     return res.json({
       success: true,
-      consultant: existing,
+      consultant: publicConsultant(existing),
       message: "You have already applied",
     });
   }
 
   const b = req.body || {};
-  // Agents are approved on signup: the code works immediately (admin can suspend).
+  assertTerms(b, res);
+  // Review first: pending until an admin approves (then the code is emailed).
   const consultant = await Consultant.create({
     userId: req.user._id,
-    status: "approved",
-    approvedAt: new Date(),
-    approvedBy: "self-signup",
+    status: "pending",
+    termsAcceptedAt: new Date(),
+    termsVersion: agentProgram.termsVersion,
     fullName: str(b.fullName || req.user.name, 200),
     ...profileFields({ ...b, fullName: undefined }),
     payout: payoutFields(b.payout || {}),
@@ -105,10 +145,11 @@ const apply = asyncHandler(async (req, res) => {
     logger.warn("[agent] role update failed", { err: e.message });
   }
 
+  notifyAdminNewAgent(consultant, req.user.email);
   logger.info(
-    `[agent] application user=${req.user._id} code=${consultant.code}`,
+    `[agent] application user=${req.user._id} code=${consultant.code} (pending review)`,
   );
-  res.status(201).json({ success: true, consultant });
+  res.status(201).json({ success: true, consultant: publicConsultant(consultant) });
 });
 
 // @POST /signup — PUBLIC. Free agent signup: creates the login AND the agent
@@ -133,6 +174,7 @@ const signup = asyncHandler(async (req, res) => {
     res.status(400);
     throw new Error(`Please add your ${missing.join(", ")}.`);
   }
+  assertTerms(b, res);
   const pw = validatePassword(password, { email, name });
   if (!pw.ok) {
     res.status(400);
@@ -156,9 +198,9 @@ const signup = asyncHandler(async (req, res) => {
   try {
     consultant = await Consultant.create({
       userId: user._id,
-      status: "approved",
-      approvedAt: new Date(),
-      approvedBy: "self-signup",
+      status: "pending",
+      termsAcceptedAt: new Date(),
+      termsVersion: agentProgram.termsVersion,
       ...profileFields({ ...b, fullName: name, phone, country, city }),
       payout: payoutFields(b.payout || {}),
     });
@@ -174,20 +216,21 @@ const signup = asyncHandler(async (req, res) => {
       userId: user._id,
       userEmail: user.email,
       userName: user.name,
-      message: `New agent ${name} (${city}, ${country}) — code ${consultant.code}`,
+      message: `New agent to review: ${name} (${city}, ${country})`,
       meta: { consultantId: consultant._id, code: consultant.code },
     });
   } catch {
     /* best-effort */
   }
-  logger.info(`[agent] signup user=${user._id} code=${consultant.code}`);
+  notifyAdminNewAgent(consultant, email);
+  logger.info(`[agent] signup user=${user._id} code=${consultant.code} (pending review)`);
 
   res.status(201).json({
     success: true,
     token: generateAccessToken(user._id),
     refreshToken: generateRefreshToken(user._id),
     user,
-    consultant,
+    consultant: publicConsultant(consultant),
   });
 });
 
@@ -257,7 +300,8 @@ const getMe = asyncHandler(async (req, res) => {
 
   res.json({
     success: true,
-    consultant,
+    consultant: publicConsultant(consultant),
+    program: { rate: agentProgram.rate, months: agentProgram.months, payoutMinimum: agentProgram.payoutMinimum },
     stats: {
       hotelsSigned,
       activeHotels,
@@ -280,8 +324,18 @@ const updateMe = asyncHandler(async (req, res) => {
   if (b.payout && typeof b.payout === "object") consultant.payout = payoutFields(b.payout, consultant.payout || {});
   await consultant.save();
 
-  res.json({ success: true, consultant });
+  res.json({ success: true, consultant: publicConsultant(consultant) });
 });
+
+// @GET /program — PUBLIC: the numbers the agent pages show.
+const program = (req, res) =>
+  res.json({
+    success: true,
+    rate: agentProgram.rate,
+    months: agentProgram.months,
+    payoutMinimum: agentProgram.payoutMinimum,
+    currency: agentProgram.currency,
+  });
 
 // @GET /me/hotels — the hotels attributed to this consultant.
 const myHotels = asyncHandler(async (req, res) => {
@@ -371,4 +425,5 @@ module.exports = {
   updateMe,
   myHotels,
   attribute,
+  program,
 };

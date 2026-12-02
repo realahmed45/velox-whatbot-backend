@@ -15,7 +15,10 @@ const {
   verifyCommission,
   markCommissionPaid,
   markCommissionsPaidBulk,
+  listAgentPayouts,
+  markAgentPayoutPaid,
 } = require("../controllers/adminController");
+const agentQueries = require("../controllers/agentQueryController");
 const {
   listHotels,
   getHotel,
@@ -61,6 +64,13 @@ router.post("/consultants/:id/approve", approveConsultant);
 router.post("/consultants/:id/suspend", suspendConsultant);
 router.get("/commissions", listCommissions);
 router.post("/commissions/mark-paid-bulk", markCommissionsPaidBulk);
+// Agent payouts: balances ≥ agentProgram.payoutMinimum are payable; the rest roll over.
+router.get("/agent-payouts", listAgentPayouts);
+router.post("/agent-payouts/:consultantId/mark-paid", markAgentPayoutPaid);
+// Agent help: questions / problems sent from the agent dashboard.
+router.get("/agent-queries", agentQueries.adminList);
+router.post("/agent-queries/:id/reply", agentQueries.adminReply);
+router.post("/agent-queries/:id/status", agentQueries.adminStatus);
 router.post("/commissions/:id/verify", verifyCommission);
 router.post("/commissions/:id/mark-paid", markCommissionPaid);
 

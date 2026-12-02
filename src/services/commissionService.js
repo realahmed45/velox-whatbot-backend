@@ -2,9 +2,13 @@
  * commissionService — the money ledger.
  *
  * recordRevenue() writes one `platform_revenue` CommissionEntry per revenue
- * event (SaaS payment, 10% booking commission, transfer margin) and — when the
- * workspace was signed by an approved agent within their revenue-share
- * window — a linked `consultant_share` entry at 20%.
+ * event (a successful hotel payment) and, when the hotel was brought by an
+ * approved agent, a linked `consultant_share` entry:
+ *   share = agentProgram.rate × amount paid, on every successful payment,
+ *   from the first paid one (never during the free trial), until the hotel
+ *   has paid agentProgram.months months (an annual payment counts as 12).
+ * Callers pass `months` (1 monthly, 12 annual, 0 add-on) and a unique
+ * `reference` per payment, so a webhook delivered twice is recorded once.
  *
  * Nothing here moves money. payoutService turns eligible agent shares and
  * driver earnings into automatic Xendit payouts.
@@ -17,25 +21,28 @@ const CommissionEntry = require("../models/CommissionEntry");
 const Consultant = require("../models/Consultant");
 const Workspace = require("../models/Workspace");
 const logger = require("../utils/logger");
-const {
-  CONSULTANT_REVENUE_SHARE_RATE,
-  CONSULTANT_SHARE_MONTHS,
-} = require("../config/plans");
+const { agentProgram } = require("../config/agentProgram");
 
 const periodOf = (d = new Date()) =>
   `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 
-/** Is this workspace inside an approved agent's revenue-share window? */
+/** The approved agent who brought this hotel, if any. */
 async function activeConsultantFor(workspaceId) {
   const ws = await Workspace.findById(workspaceId).select("acquisition").lean();
   const acq = ws?.acquisition;
-  if (!acq?.consultantId || !acq.attributedAt) return null;
-  const windowEnd = new Date(acq.attributedAt);
-  windowEnd.setMonth(windowEnd.getMonth() + CONSULTANT_SHARE_MONTHS);
-  if (new Date() > windowEnd) return null;
+  if (!acq?.consultantId) return null;
   const consultant = await Consultant.findById(acq.consultantId);
   if (!consultant || consultant.status !== "approved") return null;
   return consultant;
+}
+
+/** Paid months this hotel has already earned its agent commission on. */
+async function paidMonthsSoFar(workspaceId, consultantId) {
+  const [row] = await CommissionEntry.aggregate([
+    { $match: { workspaceId: new (require("mongoose").Types.ObjectId)(String(workspaceId)), consultantId, kind: "consultant_share", status: { $ne: "void" } } },
+    { $group: { _id: null, months: { $sum: "$paidMonths" } } },
+  ]);
+  return row?.months || 0;
 }
 
 /**
@@ -63,9 +70,12 @@ async function recordRevenue({
   paymentId,
   reference = "",
   collected = false,
+  months = 0,
 }) {
   if (!workspaceId || !type) return null;
   if (!amount || amount <= 0) return null;
+  // One entry per payment: webhooks can arrive twice.
+  if (reference && (await CommissionEntry.exists({ kind: "platform_revenue", workspaceId, reference }))) return null;
 
   const period = periodOf();
   const revenue = await CommissionEntry.create({
@@ -90,10 +100,13 @@ async function recordRevenue({
 
   // Agent share (best-effort — a failure here must never block revenue).
   try {
-    const consultant = await activeConsultantFor(workspaceId);
-    if (consultant) {
-      const shareAmount =
-        Math.round(amount * CONSULTANT_REVENUE_SHARE_RATE * 100) / 100;
+    const consultant = type === "saas" ? await activeConsultantFor(workspaceId) : null;
+    const used = consultant ? await paidMonthsSoFar(workspaceId, consultant._id) : 0;
+    // Earns while the hotel is inside its paid-month window. Add-ons (months 0)
+    // only earn once the hotel has paid for its plan at least once.
+    const inWindow = consultant && used < agentProgram.months && (months > 0 || used > 0);
+    if (inWindow) {
+      const shareAmount = Math.round(amount * agentProgram.rate * 100) / 100;
       if (shareAmount > 0) {
         await CommissionEntry.create({
           workspaceId,
@@ -101,7 +114,8 @@ async function recordRevenue({
           revenueType: type,
           amount: shareAmount,
           currency,
-          rate: CONSULTANT_REVENUE_SHARE_RATE,
+          rate: agentProgram.rate,
+          paidMonths: months,
           bookingId,
           transferId,
           consultantId: consultant._id,

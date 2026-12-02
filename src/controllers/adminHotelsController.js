@@ -1187,7 +1187,7 @@ const getConsultant = asyncHandler(async (req, res) => {
       lastPayoutAt = r.lastPaidAt;
   }
 
-  const shareRate = Number(process.env.CONSULTANT_REVENUE_SHARE_RATE || 0.2);
+  const shareRate = require("../config/agentProgram").agentProgram.rate;
 
   const hotels = workspaces.map((w) => {
     const k = String(w._id);

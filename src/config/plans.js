@@ -298,10 +298,11 @@ const PLAN_USD_PRICES = {
 // No per-booking charges (Dec 2026): Botlify earns only the plan fee. Kept as
 // a constant (0) so the booking ledger code needs no changes.
 const SOCIAL_BOOKING_COMMISSION_RATE = 0;
-// Consultants earn this share of Botlify's revenue from hotels they signed,
-// for CONSULTANT_SHARE_MONTHS after attribution.
-const CONSULTANT_REVENUE_SHARE_RATE = 0.20;
-const CONSULTANT_SHARE_MONTHS = 12;
+// Agents earn this share of each hotel payment for a set number of paid
+// months. The numbers live in config/agentProgram.js.
+const { agentProgram } = require("./agentProgram");
+const CONSULTANT_REVENUE_SHARE_RATE = agentProgram.rate;
+const CONSULTANT_SHARE_MONTHS = agentProgram.months;
 
 /**
  * Effective room / OTA-channel / staff-login allowance for a workspace.

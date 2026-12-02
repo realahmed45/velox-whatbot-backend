@@ -315,6 +315,22 @@ const sendTrialEndingEmail = async ({ to, name, trialEndsDate, planName }) => {
   return sendEmail({ to, subject: "Your Botlify trial ends soon", html });
 };
 
+// Agent approved: their code is live.
+const sendAgentApprovedEmail = async ({ to, name, code, rate, months, payoutMinimum }) => {
+  const safe = (s) => String(s || "").replace(/[<>&"]/g, "");
+  const link = `${APP_URL}/register?ref=${encodeURIComponent(code)}`;
+  const html = brandedEmail({
+    heading: "You're a Botlify agent 🎉",
+    bodyHtml: `
+      <p>Hi ${safe(name) || "there"}, welcome to the Botlify agent program. Your application is approved.</p>
+      <p style="margin:18px 0;">Your agent code:<br><span style="display:inline-block;margin-top:6px;font-size:26px;font-weight:800;letter-spacing:1px;background:#111;color:#fff;padding:8px 16px;border-radius:10px;">${safe(code)}</span></p>
+      <p>Hotels enter this code when they set up Botlify, or sign up with your link:<br><a href="${link}">${link}</a></p>
+      <p>You earn ${Math.round(rate * 100)}% of every payment a hotel makes for its first ${months} paid months. We pay monthly via Wise or bank transfer once your balance reaches $${payoutMinimum}.</p>`,
+    cta: { url: `${APP_URL}/agent`, label: "Open your agent dashboard" },
+  });
+  return sendEmail({ to, subject: "You're approved: your Botlify agent code", html });
+};
+
 // 4. Payment failed / access ended
 const sendPaymentFailedEmail = async ({ to, name }) => {
   const html = brandedEmail({
@@ -336,6 +352,7 @@ module.exports = {
   sendInvoiceEmail,
   sendTeamInviteEmail,
   sendSignupNotification,
+  sendAgentApprovedEmail,
   sendSubscriptionConfirmedEmail,
   sendSubscriptionCancelledEmail,
   sendTrialEndingEmail,

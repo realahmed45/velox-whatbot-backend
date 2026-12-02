@@ -1174,7 +1174,12 @@ const createCreemAddonCheckout = asyncHandler(async (req, res) => {
  * Apply an add-on webhook event. Recomputes the count from the set of live
  * add-on subscription ids, so duplicate / out-of-order events are harmless.
  */
-async function applyAddonEvent({ workspaceId, subId, addonId, eventType, meta = {} }) {
+/** One reference per subscription per billing period, so a payment reported
+ * by two webhook events (checkout + paid) is recorded once. */
+const paymentRef = (prefix, subId, cycle = "monthly", d = new Date()) =>
+  `${prefix}:${subId}:${cycle === "annual" ? d.getUTCFullYear() : `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`}`;
+
+async function applyAddonEvent({ workspaceId, subId, addonId, eventType, meta = {}, paidNow }) {
   if (addonId !== "extra_channel" || !subId) return;
   let wsId = workspaceId;
   if (!wsId) {
@@ -1220,7 +1225,9 @@ async function applyAddonEvent({ workspaceId, subId, addonId, eventType, meta = 
       logger.warn("[Creem webhook] add-on site connect failed", { err: e.message, ota: meta.ota });
     }
   }
-  if (starting && eventType === "checkout.completed") {
+  // Revenue (and the agent's share) only when money was actually taken.
+  const paid = paidNow ?? eventType === "subscription.paid";
+  if (starting && paid) {
     try {
       const { recordRevenue } = require("../services/commissionService");
       await recordRevenue({
@@ -1228,8 +1235,9 @@ async function applyAddonEvent({ workspaceId, subId, addonId, eventType, meta = 
         type: "saas",
         amount: PLAN_USD_PRICES.extra_channel.monthly,
         currency: "USD",
-        reference: `creem-addon:${subId}`,
+        reference: paymentRef("creem-addon", subId),
         collected: true,
+        months: 0, // add-ons don't use up the agent's paid months
       });
     } catch (e) {
       logger.warn("[Creem webhook] add-on ledger failed", { err: e.message });
@@ -1292,12 +1300,16 @@ const handleCreemWebhook = asyncHandler(async (req, res) => {
   logger.info(
     `[Creem webhook] event=${eventType} ws=${workspaceId} sub=${subId} status=${status}`,
   );
+  // Was money taken by this event? A trial checkout charges 0.
+  const orderAmount = Number(obj.order?.amount ?? obj.last_transaction?.amount ?? obj.amount ?? 0);
+  const paidNow =
+    eventType === "subscription.paid" || (eventType === "checkout.completed" && orderAmount > 0);
 
   // Add-on subscriptions (extra channel) never touch the main plan.
   const addonId = meta.addon || creemConfig.addonForProduct(productId);
   if (addonId) {
     try {
-      await applyAddonEvent({ workspaceId, subId, addonId, eventType, meta });
+      await applyAddonEvent({ workspaceId, subId, addonId, eventType, meta, paidNow });
     } catch (err) {
       logger.error("[Creem webhook] add-on processing error", { err: err.message });
     }
@@ -1345,9 +1357,9 @@ const handleCreemWebhook = asyncHandler(async (req, res) => {
       "subscription.creemSubscriptionId": subId,
       "subscription.creemCustomerId": String(customerId || ""),
     });
-    // Commission ledger: record SaaS revenue (drives consultant 20% share).
-    // Only on real payments — trialing/free activations carry no amount.
-    if (statusLabel === "active") {
+    // Commission ledger: SaaS revenue (drives the agent's share), only when
+    // this event took money: never for a trial or a status update.
+    if (statusLabel === "active" && paidNow) {
       try {
         const { recordRevenue } = require("../services/commissionService");
         await recordRevenue({
@@ -1355,8 +1367,9 @@ const handleCreemWebhook = asyncHandler(async (req, res) => {
           type: "saas",
           amount: PLAN_USD_PRICES[plan]?.[cycle] || 0,
           currency: "USD",
-          reference: `creem:${subId || obj.id || ""}`,
+          reference: paymentRef("creem", subId || obj.id || "", cycle),
           collected: true, // Creem has charged the card
+          months: cycle === "annual" ? 12 : 1,
         });
       } catch (e) {
         logger.warn("[Creem webhook] ledger record failed", { err: e.message });

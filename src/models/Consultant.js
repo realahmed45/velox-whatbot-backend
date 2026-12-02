@@ -1,14 +1,13 @@
 const mongoose = require("mongoose");
 
 /**
- * Consultant — a door-to-door marketer who signs hotels up to Botlify.
- * Earns CONSULTANT_REVENUE_SHARE_RATE (20%) of everything Botlify earns from
- * each hotel they signed, for CONSULTANT_SHARE_MONTHS (12) after attribution.
- * Payouts are MANUAL (Dec 2026): the team pays by bank transfer and marks the
- * shares paid in /admin → Consultants (AUTO_PAYOUTS=true re-enables Xendit).
- * Agents sign up for free (POST /api/consultants/signup) and are approved
- * immediately: their unique code (BOT-XXXXX) works from day one. Admin can
- * still suspend an agent, which stops the code attributing new hotels.
+ * Consultant ("agent" in the UI) — someone, anywhere in the world, who
+ * brings hotels to Botlify. Earns agentProgram.rate of each hotel payment for
+ * agentProgram.months paid months (config/agentProgram.js).
+ * Review first: signup creates a "pending" agent; an admin approves it in
+ * /admin → Agents, which emails the agent their code (BOT-XXXXX). Only
+ * approved codes link hotels. Payouts are manual, monthly, via Wise or bank
+ * transfer, once the balance reaches agentProgram.payoutMinimum.
  */
 const consultantSchema = new mongoose.Schema(
   {
@@ -38,6 +37,8 @@ const consultantSchema = new mongoose.Schema(
     // Payout details. Automatic payouts use channelCode (Xendit: ID_BCA,
     // ID_MANDIRI, ID_GOPAY, ID_OVO, ID_DANA…) + accountNumber + accountName.
     payout: {
+      method: { type: String, enum: ["", "wise", "bank"], default: "" },
+      wiseEmail: { type: String, default: "" },
       channelCode: { type: String, default: "" },
       currency: { type: String, default: "USD" },
       bankName: { type: String, default: "" },
@@ -52,6 +53,9 @@ const consultantSchema = new mongoose.Schema(
       accrued: { type: Number, default: 0 }, // lifetime accrued (USD)
       paid: { type: Number, default: 0 }, // lifetime paid out (USD)
     },
+    // Agent Terms (/agents/terms) accepted at signup.
+    termsAcceptedAt: Date,
+    termsVersion: { type: String, default: "" },
     approvedAt: Date,
     approvedBy: { type: String, default: "" }, // admin email
     suspendedReason: { type: String, default: "" },
