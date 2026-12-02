@@ -45,6 +45,7 @@ const consultantSchema = new mongoose.Schema(
       accountName: { type: String, default: "" },
       accountNumber: { type: String, default: "" },
       iban: { type: String, default: "" },
+      swift: { type: String, default: "" },
       notes: { type: String, default: "" },
     },
     // Denormalized totals (kept in sync by commissionService)

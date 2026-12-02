@@ -584,6 +584,7 @@ async function payoutBalances() {
           accountName: a.payout?.accountName || "",
           accountNumber: a.payout?.accountNumber || "",
           iban: a.payout?.iban || "",
+          swift: a.payout?.swift || "",
           notes: a.payout?.notes || "",
         },
       };

@@ -81,6 +81,7 @@ function payoutFields(p = {}, current = {}) {
   if (p.accountName != null) out.accountName = str(p.accountName, 200);
   if (p.accountNumber != null) out.accountNumber = str(p.accountNumber, 100);
   if (p.iban != null) out.iban = str(p.iban, 60).toUpperCase();
+  if (p.swift != null) out.swift = str(p.swift, 20).toUpperCase();
   if (p.notes != null) out.notes = str(p.notes, 1000);
   if (p.method != null && ["", "wise", "bank"].includes(String(p.method))) out.method = String(p.method);
   if (p.wiseEmail != null) out.wiseEmail = str(p.wiseEmail, 200).toLowerCase();
