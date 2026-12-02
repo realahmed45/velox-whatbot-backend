@@ -36,76 +36,52 @@ function checkReadiness() {
     critical.push("GEMINI_API_KEY — the AI concierge and agent will not reply");
   } else ready.push("AI (Gemini)");
 
-  // ── Messaging channels ───────────────────────────────────────────────────
-  if (!isSet(env.BOTLIFY_IG_PROVIDER_API_KEY)) {
-    warnings.push(
-      "BOTLIFY_IG_PROVIDER_API_KEY — WhatsApp/Instagram/TikTok cannot connect",
-    );
-  } else ready.push("messaging channels");
-
-  // ── OTA sync ─────────────────────────────────────────────────────────────
-  if (!isSet(env.CHANNEX_API_KEY)) {
-    warnings.push(
-      "CHANNEX_API_KEY — Booking.com/Airbnb sync is OFF (hotels add rooms manually)",
-    );
-  } else {
-    const base = env.CHANNEX_BASE_URL || "";
-    if (prod && /staging/.test(base)) {
-      critical.push(
-        "CHANNEX_BASE_URL points at STAGING in production — real OTA bookings will NOT arrive",
-      );
-    } else if (prod && !isSet(base)) {
-      warnings.push(
-        "CHANNEX_BASE_URL not set — defaulting to production API (app.channex.io)",
-      );
-      ready.push("OTA sync");
-    } else {
-      ready.push("OTA sync" + (/staging/.test(base) ? " (staging)" : ""));
-    }
-    if (!isSet(env.CHANNEX_WEBHOOK_TOKEN)) {
-      critical.push(
-        "CHANNEX_WEBHOOK_TOKEN missing — inbound OTA reservations will be REJECTED",
-      );
-    }
-  }
-
-  // Beds24 — the second, optional channel provider. Never critical: Channex is
-  // the production path, and a hotel on neither simply syncs nothing.
+  // ── Booking sites (Beds24 is the channel manager) ────────────────────────
   if (!isSet(env.BEDS24_REFRESH_TOKEN) && !isSet(env.BEDS24_INVITE_CODE)) {
-    warnings.push(
-      "BEDS24_REFRESH_TOKEN — Beds24 OTA sync is OFF (optional; Channex is the main provider)",
+    critical.push(
+      "BEDS24_REFRESH_TOKEN — booking-site sync is OFF: no bookings, no guest messages, no AI replies",
     );
   } else if (!isSet(env.BEDS24_REFRESH_TOKEN)) {
     warnings.push(
       "BEDS24_INVITE_CODE is set but BEDS24_REFRESH_TOKEN is not — the code is " +
-        "single-use and expires in 24h; exchange it and save the refresh token",
+        "single-use and expires in 24h; copy the refresh token from the log and save it",
     );
   } else {
-    ready.push("OTA sync (Beds24)");
-    // Not critical the way the Channex one is: the 2-minute poll job still
-    // brings bookings in, so a missing token degrades latency, not delivery.
+    ready.push("booking sites (Beds24)");
     if (!isSet(env.BEDS24_WEBHOOK_TOKEN)) {
       warnings.push(
-        "BEDS24_WEBHOOK_TOKEN missing — Beds24 booking webhooks will be REJECTED " +
-          "(the 2-minute poll job still picks bookings up)",
+        "BEDS24_WEBHOOK_TOKEN missing — Beds24 webhooks will be REJECTED " +
+          "(bookings still arrive by the 2-minute check, just slower)",
       );
     }
   }
 
-  // ── Billing ──────────────────────────────────────────────────────────────
+  // ── Billing (Creem — live unless the key is a test key) ──────────────────
+  const creem = require("../config/creem");
   if (!isSet(env.CREEM_API_KEY)) {
-    warnings.push("CREEM_API_KEY — the paid plan cannot be purchased (free plan works)");
+    critical.push("CREEM_API_KEY — hotels cannot pay for a plan");
   } else {
-    if (!isSet(env.CREEM_WEBHOOK_SECRET)) {
-      critical.push(
-        "CREEM_WEBHOOK_SECRET missing — payments will not activate subscriptions",
-      );
+    const status = creem.setupStatus();
+    if (creem.isSandbox()) {
+      warnings.push("Creem is in TEST mode (test key or CREEM_ENV=test) — no real money is taken");
     }
-    if (!isSet(env.CREEM_PRODUCT_HOTEL_PRO_MONTHLY)) {
-      warnings.push(
-        "CREEM_PRODUCT_HOTEL_PRO_MONTHLY — the $49 monthly plan has no product to check out",
-      );
-    } else ready.push("billing");
+    if (!isSet(env.CREEM_WEBHOOK_SECRET)) {
+      critical.push("CREEM_WEBHOOK_SECRET missing — payments will not activate subscriptions");
+    }
+    if (status.missing.length) {
+      critical.push("Creem products missing — these can't be bought: " + status.missing.join(", "));
+    } else {
+      ready.push(`billing (Creem ${creem.ENVIRONMENT === "production" ? "LIVE" : "test"})`);
+    }
+  }
+
+  if (!isSet(env.ADMIN_NOTIFY_EMAIL)) {
+    warnings.push(
+      "ADMIN_NOTIFY_EMAIL — you won't be emailed about hotels to connect, new agents or agent questions",
+    );
+  }
+  if (!isSet(env.REDIS_URL) && !isSet(env.REDIS_HOST)) {
+    warnings.push("REDIS_URL — background queues run without Redis");
   }
 
   // ── Supporting services ──────────────────────────────────────────────────
@@ -116,12 +92,6 @@ function checkReadiness() {
   if (!isSet(env.CLOUDINARY_CLOUD_NAME)) {
     warnings.push("CLOUDINARY_CLOUD_NAME — photo uploads will fail");
   } else ready.push("media uploads");
-
-  if (!isSet(env.MOZIO_API_KEY)) {
-    warnings.push(
-      "MOZIO_API_KEY — transfers are recorded as 'arrange manually' (not auto-booked)",
-    );
-  } else ready.push("transfers");
 
   if (prod && !isSet(env.SENTRY_DSN)) {
     warnings.push("SENTRY_DSN — production errors are only in local logs");

@@ -262,6 +262,7 @@ const createPublicBooking = asyncHandler(async (req, res) => {
   if (!result.ok) {
     const messages = {
       no_availability: "Sorry — that room just sold out for those dates.",
+      channel_unreachable: "We couldn't confirm availability just now, so nothing was booked. Please try again in a minute.",
       past_date: "Please pick a check-in date in the future.",
       checkout_before_checkin: "Check-out must be after check-in.",
       invalid_dates: "Those dates don't look right.",

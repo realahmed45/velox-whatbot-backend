@@ -6,11 +6,12 @@
  * NO per-booking charges (Dec 2026):
  *
  *   hotel_starter   $49/mo  · $490/yr   up to 10 rooms, 2 OTA channels, 1 login
- *   hotel_pro       $89/mo  · $890/yr   11–30 rooms,  all 4 channels,  3 logins
- *   hotel_business  $139/mo · $1,390/yr 31–60 rooms,  all 4 channels,  unlimited
+ *   hotel_pro       $89/mo  · $890/yr   11–30 rooms,  5 booking sites,  3 logins
+ *   hotel_business  $139/mo · $1,390/yr 31–60 rooms,  all 6 sites,      unlimited
  *
  * 60+ rooms / multiple properties → "Contact us" (no fourth plan).
- * Add-on: +1 OTA channel on Starter for $10/mo (max 2 → all 4 channels).
+ * Booking sites come from config/otaCatalog.js (the 6 that work in both
+ * Beds24 and Nobeds). Add-on: any site beyond the plan's count, $10/mo each.
  * Yearly = 2 months free. 3-day trial, card upfront (configured on Creem).
  */
 
@@ -99,7 +100,7 @@ const ADDONS = {
     priceMonthly: 10,
     currency: "USD",
     plans: ["hotel_starter", "hotel_pro", "hotel_business"],
-    max: 10,
+    max: 4, // Starter 2 + 4 = all 6 sites
   },
 };
 
@@ -143,13 +144,14 @@ const PLANS = {
     trialDays: 3,
     roomsLabel: "Up to 10 rooms",
     limits: hotelLimits(10, 2, 1),
+    channelsLabel: "2 booking sites",
     features: [...hotelFeatures],
     onboarding: "Self-serve",
     support: "Email",
     highlights: [
       "Up to 10 rooms",
-      "2 booking channels (e.g. Booking.com + Airbnb)",
-      "AI guest messaging: drafts + auto-reply",
+      "2 booking sites (e.g. Booking.com + Airbnb), more for $10/month each",
+      "AI guest messaging: Booking.com ✓ Airbnb ✓ · Expedia, Trip.com (coming soon)",
       "Replies in every language",
       "1 staff login",
       "Self-serve onboarding · email support",
@@ -167,14 +169,15 @@ const PLANS = {
     trialDays: 3,
     recommended: true,
     roomsLabel: "11–30 rooms",
-    limits: hotelLimits(30, 4, 3),
+    limits: hotelLimits(30, 5, 3),
+    channelsLabel: "Up to 5 booking sites",
     features: [...hotelFeatures],
     onboarding: "Self-serve + setup call",
     support: "Priority email",
     highlights: [
       "Up to 30 rooms",
-      "All 4 channels: Booking.com, Airbnb, Trip.com, Expedia",
-      "AI guest messaging: drafts + auto-reply",
+      "Up to 5 booking sites: choose from Booking.com, Airbnb, Expedia, Trip.com, Agoda, Hostelworld",
+      "AI guest messaging: Booking.com ✓ Airbnb ✓ · Expedia, Trip.com (coming soon)",
       "Replies in every language",
       "3 staff logins",
       "Setup call · priority email support",
@@ -191,14 +194,15 @@ const PLANS = {
     usd: 139,
     trialDays: 3,
     roomsLabel: "31–60 rooms",
-    limits: hotelLimits(60, 4, -1),
+    limits: hotelLimits(60, 6, -1),
+    channelsLabel: "All 6 booking sites",
     features: [...hotelFeatures],
     onboarding: "Done-for-you setup",
     support: "Priority + WhatsApp/phone",
     highlights: [
       "Up to 60 rooms",
-      "All 4 channels: Booking.com, Airbnb, Trip.com, Expedia",
-      "AI guest messaging: drafts + auto-reply",
+      "All 6 booking sites: Booking.com, Airbnb, Expedia, Trip.com, Agoda, Hostelworld",
+      "AI guest messaging: Booking.com ✓ Airbnb ✓ · Expedia, Trip.com (coming soon)",
       "Replies in every language",
       "Unlimited staff logins",
       "Done-for-you setup · priority + WhatsApp/phone support",
@@ -306,7 +310,7 @@ const CONSULTANT_SHARE_MONTHS = agentProgram.months;
 
 /**
  * Effective room / OTA-channel / staff-login allowance for a workspace.
- * otaChannels = core sites the plan includes (Starter 2, Pro/Business 4);
+ * otaChannels = booking sites the plan includes (Starter 2, Pro 5, Business 6);
  * extraChannels = paid $10/month extra channels. Infinity = unlimited.
  */
 function workspaceAllowance(workspace) {
@@ -321,7 +325,7 @@ function workspaceAllowance(workspace) {
     planId: plan.id,
     planName: plan.name,
     rooms: lifetime ? Infinity : inf(l.rooms),
-    otaChannels: lifetime ? Infinity : Math.min(4, inf(l.otaChannels)),
+    otaChannels: lifetime ? Infinity : Math.min(require("./otaCatalog").TOTAL, inf(l.otaChannels)),
     teamSeats: lifetime ? Infinity : inf(l.teamSeats),
     extraChannels: extra,
   };

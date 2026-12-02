@@ -26,6 +26,9 @@ const {
   getConsultant,
   listChannelRequests,
   updateChannelRequest,
+  listBeds24Properties,
+  linkBeds24Property,
+  resyncBeds24Property,
 } = require("../controllers/adminHotelsController");
 
 // Public — admin login (email + password from env → admin JWT)
@@ -42,6 +45,10 @@ router.get("/stats", platformStats); // platform-wide hotel/booking/commission n
 
 // Hotels — the full per-workspace hotel view
 router.get("/hotels", listHotels);
+// Beds24: every hotel lives in the Botlify Beds24 account; admins link them.
+router.get("/beds24/properties", listBeds24Properties);
+router.post("/beds24/link", linkBeds24Property);
+router.post("/beds24/resync", resyncBeds24Property);
 router.get("/channel-requests", listChannelRequests);
 router.post("/channel-requests", updateChannelRequest);
 router.get("/hotels/:workspaceId", getHotel);

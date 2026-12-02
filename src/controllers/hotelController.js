@@ -253,7 +253,8 @@ const importBeds24Property = asyncHandler(async (req, res) => {
   } catch (err) {
     logger.warn("[hotel] beds24 webhook setup failed", { err: err.message });
   }
-  res.json({ success: true, property, roomTypes, webhook });
+  const bookings = await backfillBookings(beds24Service, String(beds24PropertyId));
+  res.json({ success: true, property, roomTypes, webhook, bookings });
 });
 
 // ─── WuBook connect ─────────────────────────────────────────────────────────
@@ -345,9 +346,55 @@ async function ensureWubookProperty(req) {
   return property; // no spare property: startSiteConnection explains it's being prepared
 }
 
+// ── Managed mode (Beds24) ───────────────────────────────────────────────────
+// All hotels live in the Botlify Beds24 account, so the hotel never configures
+// a channel manager. It picks its booking sites; the Botlify team connects
+// them in Beds24 (Admin → Channels) and the hotel sees the honest status.
+
+const { managedMode, queueSite: queueManagedSite, syncSites: syncManagedSites } = require("../services/channels/managedSites");
+
+/** The hotel asks for a booking site in managed mode → queue it for the team. */
+async function startManagedSite(req, res) {
+  const otaCatalog = require("../config/otaCatalog");
+  const site = otaCatalog.resolve(req.body?.ota);
+  if (!site) {
+    res.status(400);
+    throw new Error("Pick a booking site from the list.");
+  }
+  let property = await resolveProperty(req);
+  if (!property) {
+    property = await Property.create({ workspaceId: req.workspace._id, name: req.workspace.name || "My hotel" });
+  }
+  try {
+    require("../services/planLimits").assertChannelSlot(req.workspace, property, site.key);
+  } catch (err) {
+    return res.status(err.status || 402).json({
+      success: false,
+      message: err.message,
+      code: err.code || "plan_limit",
+      ota: site.key,
+      price: err.price,
+    });
+  }
+  const entry = await queueManagedSite(property, { ota: site.key, otaHotelId: req.body?.otaHotelId });
+  notifyTeamConnect(req, entry).catch(() => {});
+  return res.json({ success: true, site: entry, managed: true });
+}
+
 // @GET /api/hotel/wubook/sites → each site's connection progress
 const listWubookSites = asyncHandler(async (req, res) => {
   const property = await resolveProperty(req);
+  if (managedMode()) {
+    return res.json({
+      success: true,
+      configured: true,
+      managed: true,
+      linked: !!property?.channel?.beds24PropertyId,
+      lastSyncAt: property?.channel?.lastSyncAt || null,
+      lastError: property?.channel?.lastError || null,
+      sites: property ? await syncManagedSites(property) : [],
+    });
+  }
   res.json({
     success: true,
     configured: wubookService.isConfigured(),
@@ -358,6 +405,7 @@ const listWubookSites = asyncHandler(async (req, res) => {
 
 // @POST /api/hotel/wubook/sites  { ota, otaHotelId } — the hotelier's only input
 const startWubookSite = asyncHandler(async (req, res) => {
+  if (managedMode()) return startManagedSite(req, res);
   if (!wubookService.isConfigured()) {
     res.status(503);
     throw new Error("Channel sync is being switched on for your account — we'll email you.");
@@ -411,7 +459,7 @@ async function notifyTeamConnect(req, site) {
     subject: `Connect ${site.name || site.ota} for ${ws.name}`,
     html: `<p><b>${esc(ws.name)}</b> (${esc(req.user?.email)}) wants <b>${esc(site.name || site.ota)}</b> connected.</p>
       <p>Their ID on that site: ${esc(site.otaHotelId) || "not given"}</p>
-      <p>Connect it in WuBook, then mark it live in Admin → Channels.</p>`,
+      <p>Connect it in the channel manager (Beds24), then mark it live in Admin → Channels.</p>`,
   });
 }
 
@@ -435,9 +483,32 @@ const getChannelCatalog = asyncHandler(async (req, res) => {
   });
 });
 
+/** Pull all current + future bookings from a provider that supports it. Never throws. */
+async function backfillBookings(svc, providerPropertyId) {
+  if (typeof svc?.backfillBookings !== "function") return null;
+  try {
+    return await svc.backfillBookings(providerPropertyId);
+  } catch (err) {
+    logger.error("[hotel] booking backfill failed", { err: err.message, providerPropertyId });
+    return { ok: false, reason: err.message };
+  }
+}
+
 // @POST /api/hotel/wubook/sites/check — "I've approved it": finish now instead
 // of waiting for the background job.
 const checkWubookSites = asyncHandler(async (req, res) => {
+  if (managedMode()) {
+    const p = await resolveProperty(req);
+    if (p?.channel?.beds24PropertyId) {
+      try {
+        await require("../services/hotel/connectionService").refreshConnectionState(p);
+      } catch {
+        /* provider hiccup: show what we have */
+      }
+    }
+    const fresh = await resolveProperty(req);
+    return res.json({ success: true, sites: fresh ? await syncManagedSites(fresh) : [] });
+  }
   await wubookService.advanceOnboarding();
   const property = await resolveProperty(req);
   res.json({ success: true, sites: property?.channel?.wubookOnboarding || [] });
@@ -641,6 +712,10 @@ const refreshConnection = asyncHandler(async (req, res) => {
     res.status(404);
     throw new Error("No property to check yet.");
   }
+  // "Resync now": also re-read every current and future booking.
+  const live = require("../services/channels").getProvider(property);
+  const providerId = property.channel?.beds24PropertyId;
+  if (live && providerId) await backfillBookings(live, providerId);
   const sync = await refreshConnectionState(property);
   // Re-read readiness rather than trusting the snapshot: it's cheap, and it
   // carries the room count the card needs.
@@ -737,6 +812,31 @@ const importByConnection = asyncHandler(async (req, res) => {
   }
   const { name, svc } = chosen;
 
+  // Beds24 = managed mode: every hotel lives in ONE Botlify-owned account, so
+  // a hotel must never search or pick properties there (it would see other
+  // hotels). The Botlify team links it (Admin → Channels → Beds24); the hotel
+  // just hears that it's in progress.
+  if (name === "beds24") {
+    const mine = await resolveProperty(req);
+    if (mine?.channel?.beds24PropertyId) {
+      return res.json({ success: true, resolved: true, provider: name, property: mine, managed: true });
+    }
+    notifyTeamConnect(req, {
+      ota: "setup",
+      name: "channel manager setup (create + link the Beds24 property)",
+      otaHotelId: [otaPropertyId, ...(Array.isArray(requestedOtas) ? requestedOtas : [])].filter(Boolean).join(", "),
+    }).catch(() => {});
+    return res.json({
+      success: true,
+      resolved: false,
+      managed: true,
+      provider: name,
+      choices: [],
+      message:
+        "Our team is setting up your booking-site connection. Your rooms, rates and bookings will appear here automatically, usually within one working day. We'll email you when it's ready.",
+    });
+  }
+
   // Resolve which provider-side property we're importing.
   let targetId = providerPropertyId ? String(providerPropertyId) : null;
   let choices = null;
@@ -829,6 +929,10 @@ const importByConnection = asyncHandler(async (req, res) => {
     }
   }
 
+  // Bring in every booking the hotel already has, so our calendar starts out
+  // equal to the channel manager's (rooms already sold must not look free).
+  const bookings = await backfillBookings(svc, targetId);
+
   // Best-effort webhook — a missed registration is covered by the poll job.
   try {
     await svc.registerWebhook(targetId);
@@ -858,6 +962,7 @@ const importByConnection = asyncHandler(async (req, res) => {
     property,
     roomTypes,
     connection,
+    bookings,
   });
 });
 
@@ -1090,7 +1195,14 @@ const createManualBooking = asyncHandler(async (req, res) => {
   });
   if (!result.ok) {
     res.status(400);
-    throw new Error(`Could not create booking: ${result.reason}`);
+    const why = {
+      no_availability: "That room is no longer free for those dates (it may have just been booked on a booking site).",
+      channel_unreachable: "We couldn't confirm live availability with your booking sites just now, so nothing was booked. Please try again in a minute.",
+      past_date: "Check-in can't be in the past.",
+      checkout_before_checkin: "Check-out must be after check-in.",
+      invalid_dates: "Those dates don't look right.",
+    };
+    throw new Error(why[result.reason] || `Could not create booking: ${result.reason}`);
   }
   res.status(201).json({ success: true, booking: result.booking });
 });

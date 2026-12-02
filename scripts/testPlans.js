@@ -9,6 +9,7 @@
  */
 require("dotenv").config();
 delete process.env.CREEM_ENV;
+process.env.CREEM_API_KEY = "creem_live_key_for_tests";
 process.env.CREEM_PRODUCT_EXTRA_CHANNEL = "prod_addon_test";
 process.env.CREEM_PRODUCT_STARTER_MONTHLY = "prod_starter_m";
 process.env.CREEM_PRODUCT_PRO_MONTHLY = "prod_pro_m";
@@ -32,7 +33,7 @@ const resMock = () => { const r = { code: 200 }; r.status = (c) => { r.code = c;
   ok(price.hotel_starter.join() === "49,490" && price.hotel_pro.join() === "89,890" && price.hotel_business.join() === "139,1390", "prices match", price);
   ok(r.body.plans.find((p) => p.id === "hotel_pro").recommended, "Pro is most popular");
   ok(r.body.addons[0]?.id === "extra_channel" && r.body.addons[0].priceMonthly === 10, "extra channel add-on $10");
-  ok(r.body.sandbox === true && creem.ENVIRONMENT === "test" && creem.API_BASE.includes("test-api"), "Creem is sandbox by default");
+  ok(r.body.sandbox === false && creem.ENVIRONMENT === "production" && creem.API_BASE === "https://api.creem.io", "Creem is LIVE by default (sandbox only with a test key)");
   ok(plans.SOCIAL_BOOKING_COMMISSION_RATE === 0, "no per-booking commission");
   ok(!r.body.plans.some((p) => p.highlights.join(" ").match(/10%|commission/i)), "no commission copy in plans");
 
@@ -55,7 +56,8 @@ const resMock = () => { const r = { code: 200 }; r.status = (c) => { r.code = c;
     ok(err && err.status === 402 && err.code === "extra_channel_required" && /\$10\/month/.test(err.message), "3rd channel blocked with add-on hint", err?.message);
     err = null;
     try { limits.assertChannelSlot(ws, prop, "agoda"); } catch (e) { err = e; }
-    ok(err && err.code === "extra_channel_required" && /Agoda/.test(err.message), "non-core site needs a $10 extra channel", err?.message);
+    ok(err && err.code === "extra_channel_required" && /Agoda/.test(err.message) && /Pro for 5/.test(err.message), "Starter: 3rd site (Agoda) needs a $10 extra channel", err?.message);
+    ok(require("../src/config/otaCatalog").resolve("vrbo") === null, "sites not in both Beds24 and Nobeds are not offered");
     err = null;
     try { limits.assertChannelSlot(ws, prop, "airbnb"); } catch (e) { err = e; }
     ok(!err, "reconnecting an existing channel is allowed");
@@ -104,13 +106,18 @@ const resMock = () => { const r = { code: 200 }; r.status = (c) => { r.code = c;
     try { limits.assertSeat(fresh); } catch (e) { err = e; }
     ok(err && /3 logins/.test(err.message), "Pro: 4th login blocked", err?.message);
     err = null;
-    try { limits.assertChannelSlot(fresh, prop, "trip_com"); } catch (e) { err = e; }
-    ok(!err, "Pro: all 4 channels");
-    err = null;
     fresh.subscription.addons.extraChannels = 0;
-    try { limits.assertChannelSlot(fresh, prop, "vrbo"); } catch (e) { err = e; }
-    ok(err && err.code === "extra_channel_required", "Pro: a 5th site (Vrbo) is a $10 extra");
+    prop.channel.wubookOnboarding = ["booking_com", "airbnb", "expedia", "trip_com"].map((ota) => ({ ota, state: "live" }));
+    try { limits.assertChannelSlot(fresh, prop, "agoda"); } catch (e) { err = e; }
+    ok(!err && plans.workspaceAllowance(fresh).otaChannels === 5, "Pro: 5 booking sites included");
+    prop.channel.wubookOnboarding.push({ ota: "agoda", state: "live" });
+    err = null;
+    try { limits.assertChannelSlot(fresh, prop, "hostelworld"); } catch (e) { err = e; }
+    ok(err && err.code === "extra_channel_required" && /Business for all 6/.test(err.message), "Pro: the 6th site is a $10 extra (or Business)", err?.message);
     fresh.subscription.plan = "hotel_business";
+    err = null;
+    try { limits.assertChannelSlot(fresh, prop, "hostelworld"); } catch (e) { err = e; }
+    ok(!err && plans.workspaceAllowance(fresh).otaChannels === 6, "Business: all 6 booking sites");
     err = null;
     try { limits.assertSeat(fresh); } catch (e) { err = e; }
     ok(!err, "Business: unlimited logins");

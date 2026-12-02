@@ -49,8 +49,8 @@ router.get("/channex/properties", requireOwner, listChannexProperties);
 router.post("/channex/import", requireOwner, importChannexProperty);
 
 // Beds24 (OTA) connect/import — the alternative channel manager
-router.get("/beds24/properties", requireOwner, listBeds24Properties);
-router.post("/beds24/import", requireOwner, importBeds24Property);
+// (No hotel-side Beds24 routes: all hotels share ONE Beds24 account, so a
+// hotel must never list or pick properties. Admins link them: /admin/beds24.)
 
 // WuBook (WooDoo) — the channel manager: import rooms + linked booking sites
 router.get("/wubook/status", wubookStatus);

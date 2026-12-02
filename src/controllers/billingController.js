@@ -1205,18 +1205,21 @@ async function applyAddonEvent({ workspaceId, subId, addonId, eventType, meta = 
       const property = await Property.findOne({ workspaceId: wsId }).sort({ createdAt: 1 });
       const already = (property?.channel?.wubookOnboarding || []).some((o) => o.ota === meta.ota && o.state !== "error");
       if (property && !already) {
-        const site = await require("../services/channels/wubookService").startSiteConnection(property, {
-          ota: meta.ota,
-          otaName: meta.ota_name,
-          otaHotelId: meta.ota_hotel_id,
-        });
+        const managed = require("../services/channels/managedSites");
+        const site = managed.managedMode()
+          ? await managed.queueSite(property, { ota: meta.ota, otaHotelId: meta.ota_hotel_id })
+          : await require("../services/channels/wubookService").startSiteConnection(property, {
+              ota: meta.ota,
+              otaName: meta.ota_name,
+              otaHotelId: meta.ota_hotel_id,
+            });
         logger.info(`[Creem webhook] add-on site ${meta.ota} → ${site?.state} ws=${wsId}`);
         if (site?.state === "awaiting_team" && process.env.ADMIN_NOTIFY_EMAIL) {
           await require("../services/emailService")
             .sendEmail({
               to: process.env.ADMIN_NOTIFY_EMAIL,
               subject: `Connect ${site.name || meta.ota} (paid add-on)`,
-              html: `<p>Workspace ${String(wsId)} paid for <b>${String(site.name || meta.ota).replace(/[<>&]/g, "")}</b>. Their ID on that site: ${String(meta.ota_hotel_id || "not given").replace(/[<>&]/g, "")}.</p><p>Connect it in WuBook, then mark it live in Admin → Channels.</p>`,
+              html: `<p>Workspace ${String(wsId)} paid for <b>${String(site.name || meta.ota).replace(/[<>&]/g, "")}</b>. Their ID on that site: ${String(meta.ota_hotel_id || "not given").replace(/[<>&]/g, "")}.</p><p>Connect it in the channel manager (Beds24), then mark it live in Admin → Channels.</p>`,
             })
             .catch(() => {});
         }

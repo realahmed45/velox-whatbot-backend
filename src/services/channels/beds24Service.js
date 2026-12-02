@@ -23,6 +23,13 @@
  *   GET  /inventory/rooms/calendar        per-day availability/prices (read)
  *   POST /inventory/rooms/calendar        per-day availability/prices (write)
  *   GET  /bookings                        reservations, filterable by modifiedFrom
+ *   POST /bookings                        create / cancel bookings made in Botlify
+ *   GET|POST /bookings/messages           OTA guest messages (read / reply)
+ *
+ * Inventory rule: Beds24 is the ONE holder of room counts (it is what the OTAs
+ * read). Botlify mirrors Beds24 bookings into its calendar, and a booking made
+ * in Botlify is created IN Beds24 after a live availability check. Botlify
+ * never overwrites Beds24 room counts.
  *
  * Token flow:
  *   1. The hotel generates an invite code in the Beds24 control panel under
@@ -133,6 +140,8 @@ async function call(method, path, { params, data } = {}) {
       method,
       url: path,
       params,
+      // Beds24 takes list filters as repeated keys (id=1&id=2), not id[]=1.
+      paramsSerializer: { indexes: null },
       data,
       headers: { token, "Content-Type": "application/json" },
     });
@@ -244,7 +253,8 @@ function connectedOtasFrom(bp) {
 
 async function getBooking(beds24BookingId) {
   const data = await call("get", "/bookings", {
-    params: { id: [beds24BookingId], includeInfoItems: true },
+    // Name every status: Beds24 hides cancelled bookings unless asked.
+    params: { id: [beds24BookingId], includeInfoItems: true, status: ALL_STATUSES },
   });
   return (Array.isArray(data?.data) ? data.data : [])[0] || null;
 }
@@ -326,6 +336,13 @@ async function importProperty(workspaceId, beds24PropertyId) {
       },
       { upsert: true, new: true, setDefaultsOnInsert: true },
     );
+    // Give the AI a price to quote from day one: Beds24's own room price,
+    // unless the hotel has already set one in Botlify.
+    const beds24Price = Number(rt.rackRate) || Number(rt.minPrice) || 0;
+    if (!doc.baseRate && beds24Price > 0) {
+      doc.baseRate = beds24Price;
+      await doc.save();
+    }
     savedRoomTypes.push(doc);
   }
 
@@ -460,22 +477,35 @@ function sourceFromOta(otaName = "") {
   return "other_ota";
 }
 
-/** Beds24 booking statuses → our two-state view of a stay. */
+/**
+ * Beds24 booking statuses → what the stay means for OUR calendar.
+ *   confirmed / new / request → holds the room                → "confirmed"
+ *   black (owner block)       → holds the room (not sellable) → "confirmed"
+ *   cancelled                 → frees the room                → "cancelled"
+ *   inquiry                   → never held a room             → "ignore"
+ */
 function statusFrom(b) {
   const s = String(b?.status || "").toLowerCase();
-  // "black" is Beds24's blocked-off/owner-block state; treat it like a
-  // cancellation for our purposes — the room simply isn't sellable to us.
-  if (s === "cancelled" || s === "black") return "cancelled";
+  if (s === "cancelled") return "cancelled";
+  if (s === "inquiry") return "ignore";
   return "confirmed";
 }
 
+const refOf = (id) => `beds24:${id}`;
+const idFromRef = (ref) => {
+  const m = /^beds24:(\d+)$/.exec(String(ref || ""));
+  return m ? Number(m[1]) : null;
+};
+
 /**
- * Ingest one Beds24 booking object into our bookings. Shared by the webhook and
- * the poll job so both paths behave identically (and both stay idempotent —
- * ingestOtaBooking keys on otaReservationId).
+ * Ingest one Beds24 booking object into our bookings. Shared by the webhook,
+ * the poll job and the first-import backfill, so all three behave identically
+ * (and all stay idempotent — ingestOtaBooking keys on otaReservationId).
  */
 async function ingestBooking(b) {
   if (!b) return { ok: false, reason: "empty_payload" };
+  const bookingId = b.id ?? b.bookingId;
+  if (!bookingId) return { ok: false, reason: "missing_id" };
 
   const beds24PropertyId = String(b.propertyId ?? b.propId ?? "");
   const property = await Property.findOne({
@@ -486,27 +516,58 @@ async function ingestBooking(b) {
     return { ok: false, reason: "unknown_property" };
   }
 
-  const roomType =
-    (b.roomId && (await RoomType.findOne({ beds24RoomId: String(b.roomId) }))) ||
-    (await RoomType.findOne({ propertyId: property._id }));
-  if (!roomType) return { ok: false, reason: "unknown_room" };
+  const status = statusFrom(b);
+  const { ingestOtaBooking, releaseOtaBooking } = require("../hotel/bookingService");
+  if (status === "ignore") {
+    // An inquiry holds nothing. If it used to be a real booking, free the room.
+    await releaseOtaBooking(refOf(bookingId), "became an inquiry");
+    return { ok: true, skipped: "inquiry" };
+  }
 
-  const { ingestOtaBooking } = require("../hotel/bookingService");
+  // The room must be one we know. A room added in Beds24 after the import is
+  // picked up by refreshing the property once — never by guessing a room,
+  // because blocking the wrong room type is how double bookings happen.
+  let roomType = b.roomId ? await RoomType.findOne({ beds24RoomId: String(b.roomId) }) : null;
+  if (!roomType && b.roomId) {
+    try {
+      await importProperty(property.workspaceId, beds24PropertyId);
+      roomType = await RoomType.findOne({ beds24RoomId: String(b.roomId) });
+    } catch (err) {
+      logger.warn("[Beds24] room refresh failed", { err: err.message });
+    }
+  }
+  if (!roomType) {
+    logger.error("[Beds24] booking for a room we can't map — NOT ingested", {
+      bookingId,
+      roomId: b.roomId,
+      beds24PropertyId,
+    });
+    await Property.updateOne(
+      { _id: property._id },
+      { $set: { "channel.lastError": `Booking ${bookingId} is for a room that isn't in Botlify yet (Beds24 room ${b.roomId}).` } },
+    );
+    return { ok: false, reason: "unknown_room" };
+  }
+
+  const block = String(b.status || "").toLowerCase() === "black";
   return ingestOtaBooking({
     property,
     roomType,
     // Beds24's own booking id is the stable key across modifications; the OTA's
-    // own reference (apiReference/masterId) isn't always present.
-    otaReservationId: `beds24:${b.id ?? b.bookingId}`,
-    source: sourceFromOta(b.referer || b.channel || b.apiSource),
-    status: statusFrom(b),
+    // own reference (apiReference) isn't always present.
+    otaReservationId: refOf(bookingId),
+    source: sourceFromOta(b.channel || b.apiSource || b.referer),
+    status,
     checkIn: b.arrival,
     checkOut: b.departure,
-    guestName: [b.firstName, b.lastName].filter(Boolean).join(" ") || b.guestName || "",
+    guestName: block
+      ? "Blocked in Beds24"
+      : [b.firstName, b.lastName].filter(Boolean).join(" ") || b.guestName || "",
     guestPhone: b.phone || b.mobile || "",
     guestEmail: b.email || "",
     adults: Number(b.numAdult ?? 2),
     children: Number(b.numChild ?? 0),
+    unitsBooked: Math.max(1, Number(b.roomQty) || 1),
     totalAmount: Number(b.price ?? 0),
     currency: property.currency,
     raw: b,
@@ -515,9 +576,10 @@ async function ingestBooking(b) {
 
 /**
  * Handle an inbound booking webhook. Beds24 posts the booking itself as JSON in
- * the body — usually a single object, sometimes wrapped in {booking} or a list —
- * so in most cases no follow-up API call is needed. When the body carries only
- * an id we fetch the booking.
+ * the body — usually {booking, messages, …}, sometimes a bare booking or a list
+ * — so in most cases no follow-up API call is needed. When the body carries
+ * only an id we fetch the booking. A webhook that carries guest messages also
+ * re-reads that booking's thread so the AI answers straight away.
  */
 async function handleBookingEvent(payload) {
   const outer = payload?.booking || payload?.data || payload || {};
@@ -541,13 +603,42 @@ async function handleBookingEvent(payload) {
     }
     results.push(await ingestBooking(b));
   }
+
+  const first = items[0] || {};
+  const msgBookingId = first.id ?? first.bookingId;
+  if (Array.isArray(payload?.messages) && payload.messages.length && msgBookingId) {
+    try {
+      await require("../hotel/otaMessageService").syncThread("beds24", String(msgBookingId));
+    } catch (err) {
+      logger.warn("[Beds24] message sync after webhook failed", { err: err.message });
+    }
+  }
   return { ok: true, results };
 }
 
+// Beds24 wants YYYY-MM-DDTHH:MM:SS (UTC), no milliseconds or zone suffix.
+const stamp = (d) => d.toISOString().slice(0, 19);
+// Every status, cancelled included: Beds24 leaves cancellations out by default,
+// and a cancellation we never hear about is a room that stays blocked.
+const ALL_STATUSES = ["confirmed", "request", "new", "cancelled", "black", "inquiry"];
+const MAX_PAGES = 50;
+
+/** GET /bookings with paging. Returns every matching booking. */
+async function listBookings(params) {
+  const out = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const data = await call("get", "/bookings", { params: { ...params, page } });
+    const rows = Array.isArray(data?.data) ? data.data : [];
+    out.push(...rows);
+    if (!data?.pages?.nextPageExists || !rows.length) break;
+  }
+  return out;
+}
+
 /**
- * Poll for bookings modified since a cut-off. The fallback for hotels that
- * haven't pasted the webhook URL into their Beds24 panel — and the safety net
- * for the ones that have, since webhooks can be dropped after retries.
+ * Poll for bookings modified since a cut-off: new, changed AND cancelled. The
+ * safety net behind the webhook (webhooks are enabled per property by Beds24
+ * support and can be dropped after retries).
  *
  * Scoped to the properties we've actually imported so we never sweep an
  * unrelated account, and idempotent by way of ingestOtaBooking.
@@ -564,23 +655,28 @@ async function pollBookings({ sinceMinutes = 10 } = {}) {
   if (!properties.length) return { ok: true, scanned: 0, ingested: 0 };
 
   const since = new Date(Date.now() - sinceMinutes * 60 * 1000);
+  // Explicit, so in-house stays and same-day cancellations are included too.
+  const departureFrom = dateStr(new Date(Date.now() - 24 * 60 * 60 * 1000));
   let scanned = 0;
   let ingested = 0;
 
   for (const p of properties) {
     try {
-      const data = await call("get", "/bookings", {
-        params: {
-          propertyId: Number(p.channel.beds24PropertyId),
-          modifiedFrom: since.toISOString(),
-        },
+      const bookings = await listBookings({
+        propertyId: Number(p.channel.beds24PropertyId),
+        modifiedFrom: stamp(since),
+        departureFrom,
+        status: ALL_STATUSES,
       });
-      const bookings = Array.isArray(data?.data) ? data.data : [];
       scanned += bookings.length;
       for (const b of bookings) {
         const res = await ingestBooking(b);
         if (res?.ok) ingested++;
       }
+      await Property.updateOne(
+        { "channel.beds24PropertyId": p.channel.beds24PropertyId },
+        { $set: { "channel.lastSyncAt": new Date() } },
+      );
     } catch (err) {
       logger.warn("[Beds24] poll failed", {
         propertyId: p.channel.beds24PropertyId,
@@ -595,24 +691,142 @@ async function pollBookings({ sinceMinutes = 10 } = {}) {
   return { ok: true, scanned, ingested };
 }
 
+/**
+ * First import (and "resync now"): pull EVERY booking that still matters —
+ * anything departing from today on — so Botlify's calendar starts out equal to
+ * Beds24's. Without this, rooms already sold on the OTAs look free in Botlify.
+ */
+async function backfillBookings(beds24PropertyId) {
+  if (!isConfigured()) return { ok: false, reason: "not_configured" };
+  const bookings = await listBookings({
+    propertyId: Number(beds24PropertyId),
+    departureFrom: dateStr(new Date()),
+    status: ALL_STATUSES,
+  });
+  let ingested = 0;
+  let failed = 0;
+  for (const b of bookings) {
+    const res = await ingestBooking(b).catch((err) => ({ ok: false, reason: err.message }));
+    if (res?.ok) ingested++;
+    else failed++;
+  }
+  logger.info(`[Beds24] backfill property=${beds24PropertyId} bookings=${bookings.length} ingested=${ingested} failed=${failed}`);
+  return { ok: true, scanned: bookings.length, ingested, failed };
+}
+
+// ── Bookings made inside Botlify (AI, staff, direct) ────────────────────────
+//
+// Beds24 is the ONE holder of inventory: it is what the OTAs read. So a booking
+// made in Botlify is not "our number minus one, pushed out" (that overwrite can
+// erase an OTA booking that landed a minute ago and hasn't reached us yet).
+// Instead we (1) ask Beds24 how many rooms are free right now, (2) create the
+// booking in Beds24, which lowers its own count and tells every OTA, and (3)
+// keep Beds24's booking id so a later cancel frees the room there too.
+
+/** Rooms free for EVERY night of [checkIn, checkOut) according to Beds24, right now. */
+async function liveAvailability(roomType, checkIn, checkOut) {
+  const lastNight = new Date(new Date(checkOut).getTime() - 24 * 60 * 60 * 1000);
+  const data = await call("get", "/inventory/rooms/calendar", {
+    params: {
+      roomId: Number(roomType.beds24RoomId),
+      startDate: dateStr(new Date(checkIn)),
+      endDate: dateStr(lastNight),
+      includeNumAvail: true,
+    },
+  });
+  const room = (Array.isArray(data?.data) ? data.data : []).find(
+    (r) => String(r.roomId) === String(roomType.beds24RoomId),
+  );
+  const ranges = Array.isArray(room?.calendar) ? room.calendar : [];
+  // Count the nights Beds24 actually answered for; a missing night is unknown,
+  // and unknown must never be treated as "free".
+  const need = Math.round((new Date(checkOut) - new Date(checkIn)) / (24 * 60 * 60 * 1000));
+  let covered = 0;
+  let min = Infinity;
+  for (const r of ranges) {
+    if (r.numAvail === undefined || r.numAvail === null) continue;
+    const from = new Date(r.from + "T00:00:00Z");
+    const to = new Date((r.to || r.from) + "T00:00:00Z");
+    covered += Math.round((to - from) / (24 * 60 * 60 * 1000)) + 1;
+    if (Number(r.numAvail) < min) min = Number(r.numAvail);
+  }
+  if (covered < need || min === Infinity) return { ok: false, reason: "unknown" };
+  return { ok: true, available: Math.max(0, min) };
+}
+
+/**
+ * Hold rooms in Beds24 for a booking made in Botlify.
+ * @returns {Promise<{ok:true, ref:string} | {ok:false, reason:"no_availability"|"channel_unreachable"}>}
+ */
+async function reserve({ roomType, checkIn, checkOut, units = 1, guest = {}, total = 0, note = "" }) {
+  if (!isConfigured() || !roomType?.beds24RoomId) return { ok: false, reason: "channel_unreachable" };
+  try {
+    const live = await liveAvailability(roomType, checkIn, checkOut);
+    if (!live.ok) return { ok: false, reason: "channel_unreachable" };
+    if (live.available < units) return { ok: false, reason: "no_availability" };
+
+    const [firstName, ...rest] = String(guest.name || "Guest").trim().split(/\s+/);
+    const res = await call("post", "/bookings", {
+      data: [
+        {
+          roomId: Number(roomType.beds24RoomId),
+          roomQty: units,
+          status: "confirmed",
+          arrival: dateStr(new Date(checkIn)),
+          departure: dateStr(new Date(checkOut)),
+          numAdult: Number(guest.adults ?? 2),
+          numChild: Number(guest.children ?? 0),
+          firstName: firstName || "Guest",
+          lastName: rest.join(" "),
+          email: guest.email || "",
+          mobile: guest.phone || "",
+          price: Number(total) || 0,
+          refererEditable: "Botlify",
+          notes: note || "Booked in Botlify",
+        },
+      ],
+    });
+    assertWriteOk(res, "booking create");
+    const first = Array.isArray(res) ? res[0] : res;
+    const id = first?.new?.id ?? first?.id;
+    if (!id) throw new Error("Beds24 returned no booking id");
+    logger.info(`[Beds24] booking ${id} created for room=${roomType.beds24RoomId} units=${units}`);
+    return { ok: true, ref: refOf(id) };
+  } catch (err) {
+    logger.error("[Beds24] reserve failed", { err: err.message, room: roomType.beds24RoomId });
+    return { ok: false, reason: "channel_unreachable" };
+  }
+}
+
+/** Cancel a Beds24 booking that Botlify created (frees the room on every OTA). */
+async function cancelReservation(ref) {
+  const id = idFromRef(ref);
+  if (!id) return { ok: false, reason: "not_a_beds24_booking" };
+  const res = await call("post", "/bookings", { data: [{ id, status: "cancelled" }] });
+  assertWriteOk(res, "booking cancel");
+  logger.info(`[Beds24] booking ${id} cancelled`);
+  return { ok: true };
+}
+
 // ── Guest messaging ──────────────────────────────────────────────────────────
 //
 // Beds24 relays the channel's own messaging for OTA bookings (wiki: "messages
 // can be delivered through the channel's own messaging system where the
 // channel supports it"; Airbnb and Booking.com do).
-//   GET  /bookings/messages   ?maxAge=<seconds> | ?bookingId=…
+//   GET  /bookings/messages   ?maxAge=<DAYS> | ?bookingId=…
 //   POST /bookings/messages   [{ bookingId, message }]
 // Only OTA bookings can be messaged — not direct booking-page bookings.
-// Field names follow the V2 Swagger (id, bookingId, message, source, time).
+// Field names follow the V2 spec (id, bookingId, message, source, time);
+// source is one of host | guest | internalNote | system.
 
 function normaliseBeds24Message(m, booking) {
   const src = String(m.source || m.from || "").toLowerCase();
   return {
     provider: "beds24",
-    ota: sourceFromOta(booking?.referer || booking?.channel || booking?.apiSource || ""),
+    ota: sourceFromOta(booking?.channel || booking?.apiSource || booking?.referer || ""),
     threadId: String(m.bookingId ?? booking?.id ?? ""),
     bookingRef: String(m.bookingId ?? booking?.id ?? ""),
-    providerPropertyId: String(booking?.propertyId ?? booking?.propId ?? ""),
+    providerPropertyId: String(m.propertyId ?? booking?.propertyId ?? booking?.propId ?? ""),
     guestName: [booking?.firstName, booking?.lastName].filter(Boolean).join(" "),
     messageId: String(m.id ?? `${m.bookingId}:${m.time}`),
     text: m.message || m.text || "",
@@ -626,14 +840,24 @@ const messaging = {
   isAvailable: () => isConfigured(),
 
   async pollNew({ since }) {
-    const maxAge = Math.max(60, Math.ceil((Date.now() - new Date(since).getTime()) / 1000));
-    const data = await call("get", "/bookings/messages", { params: { maxAge } });
-    const rows = Array.isArray(data?.data) ? data.data : [];
+    const sinceMs = new Date(since).getTime();
+    // maxAge is in DAYS (1–999). Ask for the smallest window that covers
+    // `since`, then drop anything older ourselves.
+    const maxAge = Math.min(7, Math.max(1, Math.ceil((Date.now() - sinceMs) / (24 * 60 * 60 * 1000))));
+    const rows = [];
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const data = await call("get", "/bookings/messages", { params: { maxAge, page } });
+      const batch = Array.isArray(data?.data) ? data.data : [];
+      rows.push(...batch);
+      if (!data?.pages?.nextPageExists || !batch.length) break;
+    }
     const bookings = new Map();
     const out = [];
     for (const m of rows) {
       const id = m.bookingId;
       if (!id) continue;
+      const at = new Date(m.time || 0).getTime();
+      if (at && at < sinceMs) continue;
       if (!bookings.has(id)) {
         bookings.set(id, await getBooking(id).catch(() => null));
       }
@@ -672,6 +896,9 @@ const messaging = {
 
 module.exports = {
   messaging,
+  // Beds24 holds the inventory: bookings made in Botlify are created there
+  // (reserve / cancelReservation) instead of overwriting its room counts.
+  inventoryMaster: true,
   isConfigured,
   setupFromInviteCode,
   listProperties,
@@ -685,6 +912,12 @@ module.exports = {
   registerWebhook,
   verifyWebhookToken,
   handleBookingEvent,
+  ingestBooking,
   pollBookings,
+  backfillBookings,
+  liveAvailability,
+  reserve,
+  cancelReservation,
   sourceFromOta,
+  statusFrom,
 };

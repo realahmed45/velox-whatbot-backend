@@ -1,122 +1,65 @@
 /**
- * otaCatalog — every booking site a hotel can search for on the Channels page.
+ * otaCatalog — the booking sites a hotel can connect in Botlify.
  *
- * CORE: the four sites the plans are built around. Pro and Business include all
- * four; Starter includes two (a 3rd/4th core site is a $10/month extra channel).
+ * ONE rule decides what is on this list: a site must be a full two-way
+ * connection in BOTH channel managers Botlify runs on — Beds24 (today) and
+ * Nobeds (planned migration) — so a hotel's sites keep working when we move.
  *
- * OTHER: any other booking site, worldwide, no region preferred. Each one is a
- * $10/month extra channel on every plan. They are connected by the Botlify team
- * through the channel manager (WuBook), so the site shows "Our team is
- * connecting it" until an admin marks it live (Admin → Channels).
+ *   Site          Beds24 channel   Nobeds
+ *   Booking.com   booking          certified, two-way
+ *   Airbnb        airbnb           certified, two-way
+ *   Expedia       expedia          certified, two-way
+ *   Trip.com      trip             certified, two-way
+ *   Agoda         agoda            certified, two-way
+ *   Hostelworld   hostelworld      certified, two-way
  *
- * Hotels can also request a site that isn't listed (key "custom-<slug>").
+ * Left out on purpose: Vrbo (iCal-only in Nobeds), Google Hotels (different
+ * products on each side), and anything only one of the two supports. Add a
+ * site here only after confirming it in both.
  *
- * Keys are stable ids stored in property.channel.wubookOnboarding[].ota, so
- * never rename one. Sorted A→Z when served.
+ * `messaging: true` = the AI can reply in that site's inbox (Booking.com and
+ * Airbnb). The others sync rooms, rates, availability and bookings only.
+ *
+ * Plans: Starter includes 2 sites, Pro 5, Business all of them. Any site
+ * beyond the plan's count is a $10/month extra channel (config/plans.js).
+ *
+ * Keys are stable ids stored on the property and in bookings — never rename.
  */
 
 const CORE = [
-  { key: "booking_com", name: "Booking.com" },
-  { key: "airbnb", name: "Airbnb" },
-  { key: "expedia", name: "Expedia" },
-  { key: "trip_com", name: "Trip.com" },
+  { key: "booking_com", name: "Booking.com", beds24: "booking", messaging: true },
+  { key: "airbnb", name: "Airbnb", beds24: "airbnb", messaging: true },
+  { key: "expedia", name: "Expedia", beds24: "expedia", messaging: false },
+  { key: "trip_com", name: "Trip.com", beds24: "trip", messaging: false },
+  { key: "agoda", name: "Agoda", beds24: "agoda", messaging: false },
+  { key: "hostelworld", name: "Hostelworld", beds24: "hostelworld", messaging: false },
 ];
 
-const OTHER = [
-  ["agoda", "Agoda"],
-  ["hotels_com", "Hotels.com"],
-  ["vrbo", "Vrbo"],
-  ["google_hotels", "Google Hotels"],
-  ["tripadvisor", "Tripadvisor"],
-  ["hostelworld", "Hostelworld"],
-  ["hrs", "HRS"],
-  ["hotelbeds", "Hotelbeds"],
-  ["webbeds", "WebBeds"],
-  ["despegar", "Despegar"],
-  ["decolar", "Decolar"],
-  ["lastminute", "lastminute.com"],
-  ["edreams", "eDreams"],
-  ["opodo", "Opodo"],
-  ["destinia", "Destinia"],
-  ["atrapalo", "Atrapalo"],
-  ["holidu", "Holidu"],
-  ["hometogo", "HomeToGo"],
-  ["plum_guide", "Plum Guide"],
-  ["traveloka", "Traveloka"],
-  ["tiket", "tiket.com"],
-  ["makemytrip", "MakeMyTrip"],
-  ["goibibo", "Goibibo"],
-  ["cleartrip", "Cleartrip"],
-  ["yatra", "Yatra"],
-  ["easemytrip", "EaseMyTrip"],
-  ["rakuten_travel", "Rakuten Travel"],
-  ["jalan", "Jalan"],
-  ["yanolja", "Yanolja"],
-  ["ostrovok", "Ostrovok"],
-  ["emerging_travel", "Emerging Travel Group"],
-  ["almosafer", "Almosafer"],
-  ["wego", "Wego"],
-  ["hopper", "Hopper"],
-  ["priceline", "Priceline"],
-  ["orbitz", "Orbitz"],
-  ["travelocity", "Travelocity"],
-  ["hotwire", "Hotwire"],
-  ["trivago", "trivago"],
-  ["kayak", "KAYAK"],
-  ["szallas", "Szállás.hu"],
-  ["feratel", "feratel"],
-  ["bedsonline", "Bedsonline"],
-  ["gta_travel", "GTA (Global Travel Automation)"],
-  ["sunhotels", "Sunhotels"],
-  ["jet2holidays", "Jet2holidays"],
-  ["tui", "TUI"],
-  ["hostelsclub", "Hostelsclub"],
-  ["spain_holiday", "Spain-Holiday.com"],
-  ["muchosol", "Muchosol"],
-  ["holidaylettings", "Holiday Lettings"],
-  ["glamping_hub", "Glamping Hub"],
-  ["pitchup", "Pitchup.com"],
-  ["mr_and_mrs_smith", "Mr & Mrs Smith"],
-  ["designhotels", "Design Hotels"],
-  ["hotelopia", "Hotelopia"],
-  ["agoda_homes", "Agoda Homes"],
-].map(([key, name]) => ({ key, name }));
+// Sites outside the shared list are not offered (kept as an empty list so the
+// API shape stays the same for the app).
+const OTHER = [];
 
-const CORE_KEYS = new Set(CORE.map((c) => c.key));
-const BY_KEY = new Map([...CORE, ...OTHER].map((c) => [c.key, c]));
+const BY_KEY = new Map(CORE.map((c) => [c.key, c]));
 
-const isCore = (key) => CORE_KEYS.has(key);
+const isCore = (key) => BY_KEY.has(key);
 
-/** "custom-<slug>" for a site the hotel typed in that isn't listed. */
-const customKey = (name) =>
-  "custom-" +
-  String(name || "")
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40);
-
-/** Resolve { key, name, core } for a key (and an optional typed name for custom sites). */
-function resolve(key, typedName) {
+/** Resolve { key, name, core } for a catalog key; null for anything else. */
+function resolve(key) {
   const k = String(key || "").trim();
-  if (BY_KEY.has(k)) return { ...BY_KEY.get(k), core: isCore(k) };
-  if (k.startsWith("custom-") && k.length > 7) {
-    const name = String(typedName || "").trim().slice(0, 60) || k.slice(7).replace(/-/g, " ");
-    return { key: k, name, core: false, custom: true };
-  }
-  return null;
+  return BY_KEY.has(k) ? { ...BY_KEY.get(k), core: true } : null;
 }
 
 const nameOf = (key, fallback) => BY_KEY.get(key)?.name || fallback || key;
 
-const sortByName = (a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" });
+/** Sites where the AI can answer guests. */
+const MESSAGING_KEYS = CORE.filter((c) => c.messaging).map((c) => c.key);
 
 module.exports = {
   CORE,
-  OTHER: [...OTHER].sort(sortByName),
+  OTHER,
+  TOTAL: CORE.length,
+  MESSAGING_KEYS,
   isCore,
   resolve,
-  customKey,
   nameOf,
 };

@@ -18,7 +18,23 @@ const { getAvailableUnits, toDay } = require("./availability");
 const { SOCIAL_BOOKING_COMMISSION_RATE } = require("../../config/plans");
 
 const BOT_SOURCES = ["whatsapp", "instagram", "tiktok", "direct"];
-const OTA_SOURCES = ["booking_com", "airbnb", "other_ota"];
+// Every OTA label the booking model knows, so a reservation is filed under
+// the site it really came from (Expedia, Trip.com, Agoda…), not "Other OTA".
+const OTA_SOURCES = [
+  "booking_com", "airbnb", "expedia", "trip_com", "agoda", "vrbo", "hostelworld",
+  "traveloka", "tiket", "google_hotel", "other_ota",
+];
+
+/** The property's channel manager when IT holds the inventory (Beds24), else null. */
+function inventoryMasterFor(property, roomType) {
+  try {
+    const { getProvider, providerRoomId } = require("../channels");
+    const channel = getProvider(property);
+    return channel?.inventoryMaster && providerRoomId(property, roomType) ? channel : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Short, human-quotable booking reference (matches the model's pre-save hook). */
 function generateBookingCode() {
@@ -96,7 +112,53 @@ async function createBooking({
   const currency = roomType.currency || property.currency || "USD";
   const isCommissionable = BOT_SOURCES.includes(source) && total > 0;
 
-  const booking = await HotelBooking.create({
+  // When the channel manager holds the inventory (Beds24), it has the last
+  // word: check ITS live count and create the booking THERE first. Only then
+  // do we confirm to the guest. This is what stops a double booking when an
+  // OTA sold the last room a minute ago and that booking hasn't reached us yet.
+  const master = inventoryMasterFor(property, roomType);
+  let providerRef = null;
+  if (master) {
+    const held = await master.reserve({
+      roomType,
+      checkIn: check.from,
+      checkOut: check.to,
+      units: unitsBooked,
+      guest: {
+        name: guestName || contact?.name || "",
+        email: guestEmail || contact?.email || "",
+        phone: guestPhone || contact?.phone || "",
+        adults,
+        children,
+      },
+      total,
+      note: `Booked in Botlify (${source})`,
+    });
+    if (!held.ok) return { ok: false, reason: held.reason || "channel_unreachable" };
+    providerRef = held.ref;
+  }
+
+  let booking;
+  try {
+    booking = await createBookingDoc();
+  } catch (err) {
+    // Never leave a room held in the channel manager for a booking we lost.
+    if (master && providerRef) {
+      await master.cancelReservation(providerRef).catch((e) =>
+        logger.error("[hotelBooking] could not release channel booking", { providerRef, err: e.message }),
+      );
+    }
+    throw err;
+  }
+
+  function createBookingDoc() {
+    return HotelBooking.create({
+      otaReservationId: providerRef || undefined,
+      ...bookingFields(),
+    });
+  }
+  function bookingFields() {
+    return {
     workspaceId: workspace._id,
     propertyId: property._id,
     roomTypeId: roomType._id,
@@ -124,7 +186,8 @@ async function createBooking({
           currency,
         }
       : { rate: 0, amount: 0, currency },
-  });
+    };
+  }
 
   // ── Side effects (never fail the booking) ────────────────────────────────
   if (isCommissionable) {
@@ -210,6 +273,7 @@ async function ingestOtaBooking({
   guestEmail = "",
   adults = 2,
   children = 0,
+  unitsBooked = 1,
   totalAmount = 0,
   currency = null,
   raw = null,
@@ -231,6 +295,7 @@ async function ingestOtaBooking({
     checkIn: from,
     checkOut: to,
     nights,
+    unitsBooked: Math.max(1, Number(unitsBooked) || 1),
     totalAmount,
     currency: currency || property.currency || "USD",
     source: OTA_SOURCES.includes(source) ? source : "other_ota",
@@ -245,7 +310,33 @@ async function ingestOtaBooking({
   // findOneAndUpdate bypasses the pre("save") hook that generates `code`, so an
   // upserted OTA booking would be created with code:null — and the second one
   // would then collide on the unique index. Generate it here for inserts.
-  const before = await HotelBooking.findOne({ otaReservationId }).select("status").lean();
+  const before = await HotelBooking.findOne({ otaReservationId }).select("status source").lean();
+
+  // A booking that was MADE in Botlify and created in the channel manager
+  // comes back to us through the same feed. It is ours: keep its guest, price,
+  // source and commission, and only follow what the channel manager can change
+  // from its side — the dates, the room, the number of rooms, a cancellation.
+  if (before && !OTA_SOURCES.includes(before.source)) {
+    const mirrored = await HotelBooking.findOneAndUpdate(
+      { otaReservationId },
+      {
+        $set: {
+          checkIn: from,
+          checkOut: to,
+          nights,
+          roomTypeId: roomType._id,
+          unitsBooked: update.unitsBooked,
+          ...(status === "cancelled" && before.status !== "cancelled"
+            ? { status: "cancelled", cancelledAt: new Date(), cancellationReason: "Cancelled in the channel manager" }
+            : {}),
+        },
+      },
+      { new: true },
+    );
+    await afterBookingChange(property, roomType, mirrored, "ota_synced");
+    return { ok: true, booking: mirrored, own: true };
+  }
+
   const booking = await HotelBooking.findOneAndUpdate(
     { otaReservationId },
     {
@@ -274,6 +365,25 @@ async function ingestOtaBooking({
     `[hotelBooking] OTA ingest ws=${property.workspaceId} res=${otaReservationId} src=${source} status=${status}`,
   );
   return { ok: true, booking };
+}
+
+/**
+ * A channel-manager booking stopped holding a room without being "cancelled"
+ * (e.g. Beds24 turned it into an inquiry). Free it here too. No-op if unknown.
+ */
+async function releaseOtaBooking(otaReservationId, reason = "") {
+  const booking = await HotelBooking.findOne({ otaReservationId });
+  if (!booking || booking.status === "cancelled") return { ok: true, changed: false };
+  booking.status = "cancelled";
+  booking.cancelledAt = new Date();
+  booking.cancellationReason = reason;
+  await booking.save();
+  const [property, roomType] = await Promise.all([
+    Property.findById(booking.propertyId),
+    RoomType.findById(booking.roomTypeId),
+  ]);
+  if (property && roomType) await afterBookingChange(property, roomType, booking, "ota_synced");
+  return { ok: true, changed: true };
 }
 
 /** Cancel a booking; void its ledger entry; resync availability. */
@@ -318,7 +428,31 @@ async function afterBookingChange(property, roomType, booking, event) {
   //
   // OTA-originated events don't need a push for their own range — the provider
   // already knows. Push anyway is harmless but wasteful; skip it.
-  if (event !== "ota_synced") {
+  const master = inventoryMasterFor(property, roomType);
+  if (master) {
+    // The channel manager holds the inventory, so we never overwrite its room
+    // counts. A booking we created there (see createBooking) is cancelled
+    // there; bookings that came FROM it need nothing sent back.
+    if (event === "cancelled" && booking.otaReservationId && !OTA_SOURCES.includes(booking.source)) {
+      try {
+        await master.cancelReservation(booking.otaReservationId);
+      } catch (e) {
+        logger.error("[hotelBooking] channel cancel failed — room may still be held on the OTAs", {
+          provider: property.channel?.provider,
+          ref: booking.otaReservationId,
+          err: e.message,
+        });
+        try {
+          await Property.updateOne(
+            { _id: property._id },
+            { $set: { "channel.lastError": `Booking ${booking.code} was cancelled in Botlify but could not be cancelled in the channel manager. Cancel it there to free the room.` } },
+          );
+        } catch {
+          /* best-effort flag */
+        }
+      }
+    }
+  } else if (event !== "ota_synced") {
     try {
       const { getProvider, providerRoomId } = require("../channels");
       const channel = getProvider(property);
@@ -420,6 +554,7 @@ async function notifyHotel(property, roomType, booking) {
 module.exports = {
   createBooking,
   ingestOtaBooking,
+  releaseOtaBooking,
   cancelBooking,
   stayLabel,
   BOT_SOURCES,

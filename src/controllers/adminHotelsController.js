@@ -1348,7 +1348,141 @@ const updateChannelRequest = asyncHandler(async (req, res) => {
   res.json({ success: true });
 });
 
+// ─── Beds24: link a hotel to its property in the Botlify Beds24 account ─────
+//
+// Every hotel lives in ONE Beds24 account that only the Botlify team can see.
+// So a hotel never picks its own property (it would see the others): an admin
+// links it here, which imports the rooms and every current booking.
+
+// @GET /api/admin/beds24/properties → the account's properties + who they're linked to
+const listBeds24Properties = asyncHandler(async (req, res) => {
+  const beds24 = require("../services/channels/beds24Service");
+  if (!beds24.isConfigured()) {
+    return res.json({ success: true, configured: false, properties: [] });
+  }
+  const [remote, linked] = await Promise.all([
+    beds24.listProperties(),
+    Property.find({ "channel.beds24PropertyId": { $ne: null } })
+      .select("workspaceId name channel.beds24PropertyId channel.lastSyncAt channel.lastError channel.connectedOtas channel.sync.state")
+      .populate("workspaceId", "name")
+      .lean(),
+  ]);
+  const byId = new Map(linked.map((p) => [String(p.channel.beds24PropertyId), p]));
+  res.json({
+    success: true,
+    configured: true,
+    webhookUrl: (await beds24.registerWebhook("—"))?.callbackUrl || null,
+    properties: remote.map((p) => {
+      const l = byId.get(String(p.id));
+      return {
+        beds24Id: String(p.id),
+        name: p.name || p.propertyName || "",
+        city: p.city || "",
+        country: p.country || "",
+        currency: p.currency || "",
+        rooms: (p.roomTypes || []).length,
+        units: (p.roomTypes || []).reduce((n, r) => n + (Number(r.qty) || 1), 0),
+        linked: l
+          ? {
+              workspaceId: l.workspaceId?._id || l.workspaceId,
+              hotel: l.workspaceId?.name || l.name,
+              lastSyncAt: l.channel?.lastSyncAt || null,
+              lastError: l.channel?.lastError || null,
+              connectedOtas: l.channel?.connectedOtas || [],
+              state: l.channel?.sync?.state || "",
+            }
+          : null,
+      };
+    }),
+  });
+});
+
+// @POST /api/admin/beds24/link  { workspaceId, beds24PropertyId }
+const linkBeds24Property = asyncHandler(async (req, res) => {
+  const beds24 = require("../services/channels/beds24Service");
+  const { workspaceId, beds24PropertyId } = req.body || {};
+  const id = String(beds24PropertyId || "").replace(/D/g, "");
+  if (!workspaceId || !id) {
+    res.status(400);
+    throw new Error("workspaceId and beds24PropertyId are required");
+  }
+  const ws = await Workspace.findById(workspaceId).select("name");
+  if (!ws) {
+    res.status(404);
+    throw new Error("Hotel account not found");
+  }
+  const taken = await Property.findOne({ "channel.beds24PropertyId": id, workspaceId: { $ne: ws._id } }).select("_id");
+  if (taken) {
+    res.status(409);
+    throw new Error("That Beds24 property is already linked to another hotel.");
+  }
+  const bp = await beds24.getProperty(id);
+  if (!bp) {
+    res.status(404);
+    throw new Error("No Beds24 property with that ID in the Botlify account.");
+  }
+
+  // The hotel may already have set itself up by hand. Reuse that property and
+  // its rooms (matched by name) instead of creating a second copy.
+  const existing = await Property.findOne({ workspaceId: ws._id }).sort({ createdAt: 1 });
+  let retired = 0;
+  if (existing && !existing.channel?.beds24PropertyId) {
+    existing.channel = existing.channel || {};
+    existing.channel.beds24PropertyId = id;
+    existing.channel.provider = "beds24";
+    await existing.save();
+    const norm = (s) => String(s || "").trim().toLowerCase();
+    const manual = await RoomType.find({ propertyId: existing._id, beds24RoomId: { $in: [null, undefined, ""] } });
+    for (const rt of manual) {
+      const match = (bp.roomTypes || []).find((r) => norm(r.name || r.roomName) === norm(rt.name));
+      if (match && !(await RoomType.exists({ beds24RoomId: String(match.id) }))) {
+        rt.beds24RoomId = String(match.id);
+      } else {
+        // Not in Beds24 → can't be sold on the booking sites; hide it so the
+        // AI never offers a room the channel manager doesn't know.
+        rt.active = false;
+        retired++;
+      }
+      await rt.save();
+    }
+  }
+
+  const { property, roomTypes } = await beds24.importProperty(ws._id, id);
+  const bookings = await beds24.backfillBookings(id).catch((err) => ({ ok: false, reason: err.message }));
+  try {
+    const { refreshConnectionState } = require("../services/hotel/connectionService");
+    await refreshConnectionState(property);
+  } catch {
+    /* state refresh is best-effort */
+  }
+  res.json({
+    success: true,
+    hotel: ws.name,
+    propertyId: property._id,
+    rooms: roomTypes.length,
+    retiredManualRooms: retired,
+    bookings,
+  });
+});
+
+// @POST /api/admin/beds24/resync  { beds24PropertyId } → rooms + all current bookings again
+const resyncBeds24Property = asyncHandler(async (req, res) => {
+  const beds24 = require("../services/channels/beds24Service");
+  const id = String(req.body?.beds24PropertyId || "");
+  const property = await Property.findOne({ "channel.beds24PropertyId": id });
+  if (!property) {
+    res.status(404);
+    throw new Error("That Beds24 property isn't linked to a hotel yet.");
+  }
+  const { roomTypes } = await beds24.importProperty(property.workspaceId, id);
+  const bookings = await beds24.backfillBookings(id);
+  res.json({ success: true, rooms: roomTypes.length, bookings });
+});
+
 module.exports = {
+  listBeds24Properties,
+  linkBeds24Property,
+  resyncBeds24Property,
   listChannelRequests,
   updateChannelRequest,
   listHotels,

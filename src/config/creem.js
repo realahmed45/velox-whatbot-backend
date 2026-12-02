@@ -6,13 +6,13 @@
  * pays out to our bank. Each Botlify plan + billing cycle maps to one Creem
  * "product" (the trial is configured on the product in the Creem dashboard).
  *
- * SANDBOX BY DEFAULT: until CREEM_ENV=production is set, every call goes to
- * Creem's test API (test cards, no real money). Use a TEST-mode API key and
- * TEST-mode product ids with it.
+ * LIVE BY DEFAULT: real cards, real money, Creem's live API. The sandbox is
+ * used only when the API key is a test key (starts with "creem_test_") or
+ * CREEM_ENV=test is set. Live keys go with live product ids; never mix modes.
  *
  * Env (Render):
- *   CREEM_ENV                         "test" (default) | "production"
- *   CREEM_API_KEY                     Developers → API keys (creem_test_… in test mode)
+ *   CREEM_ENV                         optional: "production" | "test" (overrides the key check)
+ *   CREEM_API_KEY                     Developers → API keys (LIVE key: creem_…)
  *   CREEM_WEBHOOK_SECRET              Developers → Webhooks → signing secret
  *   CREEM_PRODUCT_STARTER_MONTHLY     $49  / month
  *   CREEM_PRODUCT_STARTER_ANNUAL      $490 / year
@@ -20,12 +20,17 @@
  *   CREEM_PRODUCT_PRO_ANNUAL          $890 / year
  *   CREEM_PRODUCT_BUSINESS_MONTHLY    $139 / month
  *   CREEM_PRODUCT_BUSINESS_ANNUAL     $1,390 / year
- *   CREEM_PRODUCT_EXTRA_CHANNEL       $10  / month (Starter add-on, no trial)
+ *   CREEM_PRODUCT_EXTRA_CHANNEL       $10  / month (extra booking site add-on, no trial)
  */
 
 const API_KEY = process.env.CREEM_API_KEY || "";
 const WEBHOOK_SECRET = process.env.CREEM_WEBHOOK_SECRET || "";
-const ENVIRONMENT = process.env.CREEM_ENV === "production" ? "production" : "test";
+const ENVIRONMENT =
+  process.env.CREEM_ENV === "production"
+    ? "production"
+    : process.env.CREEM_ENV === "test" || API_KEY.startsWith("creem_test_")
+      ? "test"
+      : "production";
 
 const API_BASE =
   ENVIRONMENT === "test"

@@ -27,9 +27,9 @@ function channelsInUse(property) {
 }
 
 /**
- * Channel usage against the plan. Core sites are covered by the plan's
- * included count; every core site beyond it, and every non-core site, needs
- * one paid extra channel. `adding` = an OTA key about to be connected.
+ * Channel usage against the plan. The plan covers a number of booking sites
+ * (Starter 2, Pro 5, Business all); every site beyond that needs one paid
+ * extra channel ($10/month). `adding` = an OTA key about to be connected.
  */
 function channelUsage(workspace, property, adding = null) {
   const a = workspaceAllowance(workspace);
@@ -63,9 +63,13 @@ function assertChannelSlot(workspace, property, ota) {
   if (u.unlimited || u.extraNeeded <= u.extraPaid) return;
   const a = workspaceAllowance(workspace);
   const site = otaCatalog.nameOf(ota, "This booking site");
-  const message = otaCatalog.isCore(ota)
-    ? `Your ${a.planName} plan includes ${u.included} of the 4 main booking sites. Add ${site} for $10/month, or upgrade to Pro to get all 4.`
-    : `${site} is an extra booking channel: $10/month on top of your plan.`;
+  const upgrade =
+    a.planId === "hotel_starter"
+      ? " or upgrade to Pro for 5 sites"
+      : a.planId === "hotel_pro"
+        ? ` or upgrade to Business for all ${otaCatalog.TOTAL}`
+        : "";
+  const message = `Your ${a.planName} plan includes ${u.included} booking site${u.included === 1 ? "" : "s"}. Add ${site} for $10/month${upgrade}.`;
   throw Object.assign(limitError(message, { limit: "otaChannels", allowed: u.included, used: u.core }), {
     code: "extra_channel_required",
     ota,

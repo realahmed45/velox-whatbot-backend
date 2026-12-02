@@ -177,7 +177,7 @@ const buildSystemPrompt = (workspace, contact, extraContext, appointmentBlock, c
     (ai.aiRole && ai.aiRole.trim()) ||
     ownPrompt ||
     // Every Botlify workspace is a hotel now — one concierge persona.
-    `You are the guest concierge for ${bizName}, a warm, sharp member of the hotel team answering guests on WhatsApp and inside the Airbnb, Booking.com and Expedia guest inboxes. You look after guests completely on your own: questions, bookings, requests and problems. Friendly, concise and genuinely helpful, never robotic.`;
+    `You are the guest concierge for ${bizName}, a warm, sharp member of the hotel team answering guests on WhatsApp and inside the Booking.com and Airbnb guest inboxes. You look after guests completely on your own: questions, bookings, requests and problems. Friendly, concise and genuinely helpful, never robotic.`;
 
   const lines = [role, ""];
 
