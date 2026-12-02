@@ -798,6 +798,62 @@ async function reserve({ roomType, checkIn, checkOut, units = 1, guest = {}, tot
   }
 }
 
+// ── Rates and restrictions (what the booking sites sell) ────────────────────
+
+/**
+ * Set what the booking sites sell for a room over [from, to] (both inclusive):
+ * the nightly price, the minimum stay, and whether the dates are closed.
+ * Only the fields given are changed. Never touches room counts.
+ */
+async function setRates(roomType, { from, to, price, minStay, closed }) {
+  if (!isConfigured() || !roomType?.beds24RoomId) throw new Error("This room isn't connected to the booking sites yet.");
+  const entry = { from: dateStr(new Date(from)), to: dateStr(new Date(to)) };
+  if (price !== undefined && price !== null && price !== "") entry.price1 = Number(price);
+  if (minStay !== undefined && minStay !== null && minStay !== "") entry.minStay = Math.max(1, Math.round(Number(minStay)));
+  if (closed === true) entry.override = "blackout";
+  if (closed === false) entry.override = "none";
+  if (Object.keys(entry).length === 2) throw new Error("Nothing to change.");
+  const res = await call("post", "/inventory/rooms/calendar", {
+    data: [{ roomId: Number(roomType.beds24RoomId), calendar: [entry] }],
+  });
+  assertWriteOk(res, "rates update");
+  logger.info(`[Beds24] rates set room=${roomType.beds24RoomId} ${entry.from}→${entry.to} ${JSON.stringify({ price: entry.price1, minStay: entry.minStay, override: entry.override })}`);
+  return { ok: true };
+}
+
+/** What the booking sites currently sell, per night, for [from, to] inclusive. */
+async function getRates(roomType, from, to) {
+  if (!isConfigured() || !roomType?.beds24RoomId) return [];
+  const data = await call("get", "/inventory/rooms/calendar", {
+    params: {
+      roomId: Number(roomType.beds24RoomId),
+      startDate: dateStr(new Date(from)),
+      endDate: dateStr(new Date(to)),
+      includeNumAvail: true,
+      includePrices: true,
+      includeMinStay: true,
+      includeOverride: true,
+    },
+  });
+  const room = (Array.isArray(data?.data) ? data.data : []).find(
+    (r) => String(r.roomId) === String(roomType.beds24RoomId),
+  );
+  const days = [];
+  for (const r of room?.calendar || []) {
+    const end = new Date((r.to || r.from) + "T00:00:00Z").getTime();
+    for (let t = new Date(r.from + "T00:00:00Z").getTime(); t <= end; t += 24 * 60 * 60 * 1000) {
+      days.push({
+        date: dateStr(new Date(t)),
+        price: r.price1 ?? null,
+        minStay: r.minStay ?? null,
+        available: r.numAvail ?? null,
+        closed: !!r.override && r.override !== "none",
+      });
+    }
+  }
+  return days.sort((a, b) => a.date.localeCompare(b.date));
+}
+
 /** Cancel a Beds24 booking that Botlify created (frees the room on every OTA). */
 async function cancelReservation(ref) {
   const id = idFromRef(ref);
@@ -916,6 +972,8 @@ module.exports = {
   pollBookings,
   backfillBookings,
   liveAvailability,
+  setRates,
+  getRates,
   reserve,
   cancelReservation,
   sourceFromOta,

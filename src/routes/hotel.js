@@ -20,6 +20,8 @@ const {
   importWubookProperty,
   listWubookSites,
   getChannelCatalog,
+  getRoomRates,
+  setRoomRates,
   startWubookSite,
   checkWubookSites,
   getEmailRelay,
@@ -77,6 +79,9 @@ router.post("/connection/import", requireOwner, importByConnection);
 router.get("/properties/:id/rooms", listRoomTypes);
 router.post("/properties/:id/rooms", requireOwner, createRoomType);
 router.put("/rooms/:roomId", requireOwner, updateRoomType);
+// What the booking sites sell per night, and changing it (price, min stay, stop-sell).
+router.get("/rooms/:roomId/rates", requirePermission("calendar"), getRoomRates);
+router.post("/rooms/:roomId/rates", requireOwner, setRoomRates);
 
 // Availability
 router.get(

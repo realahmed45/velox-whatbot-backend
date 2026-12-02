@@ -1368,9 +1368,12 @@ const listBeds24Properties = asyncHandler(async (req, res) => {
       .lean(),
   ]);
   const byId = new Map(linked.map((p) => [String(p.channel.beds24PropertyId), p]));
+  // Every hotel account that could be linked (newest first), with its owner.
+  const accounts = await Workspace.find({}).select("name owner createdAt").sort({ createdAt: -1 }).limit(500).populate("owner", "email").lean();
   res.json({
     success: true,
     configured: true,
+    accounts: accounts.map((w) => ({ id: w._id, name: w.name, email: w.owner?.email || "" })),
     webhookUrl: (await beds24.registerWebhook("—"))?.callbackUrl || null,
     properties: remote.map((p) => {
       const l = byId.get(String(p.id));

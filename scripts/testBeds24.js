@@ -35,6 +35,7 @@ const fake = {
   ],
   bookings: [],
   messages: [],
+  cal: {},
 };
 const DEFAULT_STATUS = ["confirmed", "request", "new", "black", "inquiry"]; // Beds24 hides cancelled by default
 const holds = (b) => ["confirmed", "request", "new", "black"].includes(b.status);
@@ -78,9 +79,22 @@ function handle(method, url, { params = {}, data } = {}) {
     const roomId = Number(params.roomId);
     const calendar = [];
     for (let d = params.startDate; d <= params.endDate; d = new Date(new Date(d + "T00:00:00Z").getTime() + 86400000).toISOString().slice(0, 10)) {
-      calendar.push({ from: d, to: d, numAvail: numAvail(roomId, d) });
+      const set = (fake.cal[roomId] || {})[d] || {};
+      calendar.push({ from: d, to: d, numAvail: set.override === "blackout" ? 0 : numAvail(roomId, d), ...(params.includePrices ? { price1: set.price1 ?? null } : {}), ...(params.includeMinStay ? { minStay: set.minStay ?? null } : {}), ...(params.includeOverride ? { override: set.override || "none" } : {}) });
     }
     return { success: true, data: [{ roomId, calendar }] };
+  }
+  if (url === "/inventory/rooms/calendar" && method === "post") {
+    return data.map((item) => {
+      for (const c of item.calendar) {
+        for (let d = c.from; d <= c.to; d = new Date(new Date(d + "T00:00:00Z").getTime() + 86400000).toISOString().slice(0, 10)) {
+          fake.cal[item.roomId] = fake.cal[item.roomId] || {};
+          const { from, to, ...fields } = c;
+          fake.cal[item.roomId][d] = { ...(fake.cal[item.roomId][d] || {}), ...fields };
+        }
+      }
+      return { success: true };
+    });
   }
   if (url === "/bookings/messages" && method === "get") {
     let rows = fake.messages;
@@ -221,6 +235,20 @@ const wrote = (re) => fake.calls.filter((c) => c.method === "post" && re.test(c.
     ok(msgs.find((m) => m.text === "Welcome!").sender === "hotel", "the hotel's own message is not treated as a guest");
     const sent = await beds24.messaging.send({ bookingRef: String(air.id), text: "Yes, 7:30 to 10:30." });
     ok(sent.success && fake.messages.some((m) => m.bookingId === air.id && m.message === "Yes, 7:30 to 10:30."), "reply posted into the guest's booking thread");
+
+    console.log("\n9. Prices, minimum stay and stop-sell");
+    fake.calls.length = 0;
+    await beds24.setRates(deluxe, { from: day(70), to: day(72), price: 150, minStay: 2 });
+    const w = wrote(/calendar/)[0];
+    ok(w && w.data[0].calendar[0].price1 === 150 && w.data[0].calendar[0].minStay === 2 && !("numAvail" in w.data[0].calendar[0]), "price + minimum stay sent, room counts untouched", w && w.data[0].calendar[0]);
+    await beds24.setRates(deluxe, { from: day(71), to: day(71), closed: true });
+    const days = await beds24.getRates(deluxe, day(70), day(72));
+    ok(days.length === 3 && days[0].price === 150 && days[0].minStay === 2 && !days[0].closed && days[1].closed && days[1].available === 0 && days[2].available === 3, "read back per night: price, min stay, closed, rooms left", days);
+    r = await bookings.createBooking({ workspace: ws, propertyId: property._id, roomTypeId: deluxe._id, checkIn: day(70), checkOut: day(73), guestName: "Closed Night", source: "manual" });
+    ok(!r.ok && r.reason === "no_availability", "a closed night can't be booked from Botlify either", r);
+    let threw = false;
+    try { await beds24.setRates(deluxe, { from: day(70), to: day(72) }); } catch { threw = true; }
+    ok(threw, "an empty change is refused");
   } catch (e) {
     fail++;
     console.log("  FAIL  crashed: " + e.stack);

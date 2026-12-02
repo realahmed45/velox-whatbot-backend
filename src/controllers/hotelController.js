@@ -494,6 +494,62 @@ async function backfillBookings(svc, providerPropertyId) {
   }
 }
 
+// ── Rates & restrictions on the booking sites ───────────────────────────────
+
+async function ratesContext(req, res) {
+  const roomType = await RoomType.findOne({ _id: req.params.roomId, workspaceId: req.workspace._id });
+  if (!roomType) {
+    res.status(404);
+    throw new Error("Room not found");
+  }
+  const property = await Property.findById(roomType.propertyId);
+  const channel = require("../services/channels").getProvider(property);
+  return { roomType, property, channel: typeof channel?.setRates === "function" ? channel : null };
+}
+
+// @GET /api/hotel/rooms/:roomId/rates?from=YYYY-MM-DD&to=YYYY-MM-DD
+// → what the booking sites sell per night (price, min stay, rooms left, closed)
+const getRoomRates = asyncHandler(async (req, res) => {
+  const { roomType, channel } = await ratesContext(req, res);
+  if (!channel) return res.json({ success: true, connected: false, days: [] });
+  const from = req.query.from || new Date().toISOString().slice(0, 10);
+  const to = req.query.to || new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  try {
+    res.json({ success: true, connected: true, days: await channel.getRates(roomType, from, to) });
+  } catch (err) {
+    res.status(502);
+    throw new Error("We couldn't read your booking-site prices just now. Please try again in a minute.");
+  }
+});
+
+// @POST /api/hotel/rooms/:roomId/rates  { from, to, price?, minStay?, closed? }
+// Sets the price / minimum stay / stop-sell for a date range on every site.
+const setRoomRates = asyncHandler(async (req, res) => {
+  const { roomType, channel } = await ratesContext(req, res);
+  const b = req.body || {};
+  const from = new Date(b.from), to = new Date(b.to || b.from);
+  const today = new Date(new Date().toISOString().slice(0, 10));
+  if (isNaN(from) || isNaN(to) || to < from || to < today || (to - from) / 86400000 > 730) {
+    res.status(400);
+    throw new Error("Pick a valid date range (up to 2 years, not in the past).");
+  }
+  if (b.price !== undefined && b.price !== null && b.price !== "" && !(Number(b.price) > 0)) {
+    res.status(400);
+    throw new Error("Enter a price above zero. A zero price would go live on your booking sites.");
+  }
+  if (!channel) {
+    res.status(409);
+    throw new Error("Your booking sites aren't connected yet, so there's nowhere to send prices.");
+  }
+  try {
+    await channel.setRates(roomType, { from, to, price: b.price, minStay: b.minStay, closed: b.closed });
+  } catch (err) {
+    res.status(502);
+    throw new Error(`Your booking sites didn't accept that change: ${err.message}`);
+  }
+  res.json({ success: true });
+});
+
 // @POST /api/hotel/wubook/sites/check — "I've approved it": finish now instead
 // of waiting for the background job.
 const checkWubookSites = asyncHandler(async (req, res) => {
@@ -1307,6 +1363,8 @@ const handleBeds24Webhook = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+  getRoomRates,
+  setRoomRates,
   getChannelCatalog,
   listProperties,
   createProperty,
